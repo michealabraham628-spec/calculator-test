@@ -1,4 +1,5 @@
 import { useEffect, useState } from 'react';
+import { X } from 'lucide-react';
 import { CalculatorPanel } from './components/CalculatorPanel';
 import { Footer } from './components/Footer';
 import { Header, type ActiveTab } from './components/Header';
@@ -17,9 +18,20 @@ import {
   tryEvaluatePreview,
 } from './utils/calculator';
 import {
+  fetchPaystackConfig,
+  fetchPaystackSubscription,
+  initializePaystackCheckout,
+  requestPaystackManageLink,
+  verifyPaystackTransaction,
+  type PaystackPublicConfig,
+  type PaystackSubscriptionRecord,
+} from './utils/paystackClient';
+import {
+  PLANS,
   STORAGE_KEYS,
   getPlanStatusSummary,
   isPlanLimitReached,
+  isValidBillingEmail,
   type HistoryItem,
   type PlanId,
 } from './utils/plans';
@@ -84,12 +96,24 @@ function readStoredTheme(): boolean {
   }
 }
 
+function readStoredBillingEmail(): string {
+  try {
+    const raw = localStorage.getItem(STORAGE_KEYS.billingEmail);
+    if (!raw) return '';
+    const parsed = JSON.parse(raw);
+    return typeof parsed === 'string' ? parsed : '';
+  } catch {
+    return '';
+  }
+}
+
 export default function App() {
   const [activeTab, setActiveTab] = useState<ActiveTab>('calculator');
   const [plan, setPlan] = useState<PlanId>(readStoredPlan);
   const [used, setUsed] = useState<number>(readStoredUsed);
   const [history, setHistory] = useState<HistoryItem[]>(readStoredHistory);
   const [isDark, setIsDark] = useState<boolean>(readStoredTheme);
+  const [billingEmail, setBillingEmail] = useState<string>(readStoredBillingEmail);
 
   const [expression, setExpression] = useState<string>('');
   const [resultDisplay, setResultDisplay] = useState<string>('0');
@@ -98,6 +122,17 @@ export default function App() {
 
   const [modalOpen, setModalOpen] = useState<boolean>(false);
   const [modalReason, setModalReason] = useState<'limit_reached' | 'manual'>('manual');
+
+  const [paystackConfig, setPaystackConfig] = useState<PaystackPublicConfig | null>(null);
+  const [subscriptionRecord, setSubscriptionRecord] =
+    useState<PaystackSubscriptionRecord | null>(null);
+  const [submittingPlan, setSubmittingPlan] = useState<'pro' | 'business' | null>(null);
+  const [isManagingBilling, setIsManagingBilling] = useState<boolean>(false);
+  const [checkoutError, setCheckoutError] = useState<string | null>(null);
+  const [statusNotice, setStatusNotice] = useState<{
+    tone: 'success' | 'error';
+    message: string;
+  } | null>(null);
 
   useEffect(() => {
     const root = document.documentElement;
@@ -137,11 +172,95 @@ export default function App() {
     }
   }, [history]);
 
+  useEffect(() => {
+    try {
+      localStorage.setItem(STORAGE_KEYS.billingEmail, JSON.stringify(billingEmail));
+    } catch {
+      // ignore storage write error
+    }
+  }, [billingEmail]);
+
+  useEffect(() => {
+    let cancelled = false;
+
+    fetchPaystackConfig()
+      .then((cfg) => {
+        if (!cancelled) {
+          setPaystackConfig(cfg);
+        }
+      })
+      .catch(() => {
+        // Fallback silently if server config is temporarily unavailable
+      });
+
+    const params = new URLSearchParams(window.location.search);
+    const reference = params.get('reference') || params.get('trxref');
+    if (reference) {
+      verifyPaystackTransaction(reference)
+        .then((res) => {
+          if (cancelled) return;
+          setPlan(res.planId);
+          setUsed(0);
+          setSubscriptionRecord(res.subscription);
+          if (res.subscription.email) {
+            setBillingEmail(res.subscription.email);
+          }
+          setStatusNotice({
+            tone: 'success',
+            message: `Paystack payment verified. ${PLANS[res.planId].name} is now active.`,
+          });
+        })
+        .catch((err) => {
+          if (cancelled) return;
+          setStatusNotice({
+            tone: 'error',
+            message:
+              err instanceof Error
+                ? err.message
+                : 'Could not verify Paystack payment.',
+          });
+        })
+        .finally(() => {
+          window.history.replaceState({}, '', window.location.pathname);
+        });
+    }
+
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+
+  useEffect(() => {
+    if (!paystackConfig?.configured || !isValidBillingEmail(billingEmail)) {
+      return;
+    }
+
+    let cancelled = false;
+    fetchPaystackSubscription(billingEmail.trim())
+      .then((record) => {
+        if (cancelled || !record) return;
+        setSubscriptionRecord(record);
+        if (record.status === 'active' || record.status === 'non-renewing') {
+          setPlan(record.planId);
+        } else if (record.status === 'cancelled') {
+          setPlan('free');
+        }
+      })
+      .catch(() => {
+        // ignore background sync failure
+      });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [paystackConfig?.configured, billingEmail]);
+
   const isBlocked = isPlanLimitReached(plan, used);
   const preview =
     !isBlocked && !justEvaluated ? tryEvaluatePreview(expression) : null;
 
   const openUpgradeModal = (reason: 'limit_reached' | 'manual' = 'manual') => {
+    setCheckoutError(null);
     setModalReason(reason);
     setModalOpen(true);
   };
@@ -261,11 +380,67 @@ export default function App() {
     setHistory([]);
   };
 
-  const handleSelectPlan = (nextPlan: PlanId) => {
+  const handleSelectPlan = async (nextPlan: PlanId, emailFromAction: string) => {
+    setCheckoutError(null);
+    const trimmedEmail = emailFromAction.trim();
+    if (trimmedEmail) {
+      setBillingEmail(trimmedEmail);
+    }
+
+    if (nextPlan === 'free') {
+      setPlan('free');
+      setUsed(0);
+      setErrorMessage(null);
+      setModalOpen(false);
+      return;
+    }
+
+    if (paystackConfig?.configured) {
+      setSubmittingPlan(nextPlan);
+      try {
+        const callbackUrl = `${window.location.origin}${window.location.pathname}`;
+        const { authorizationUrl } = await initializePaystackCheckout({
+          planId: nextPlan,
+          email: trimmedEmail,
+          callbackUrl,
+        });
+        window.location.assign(authorizationUrl);
+        return;
+      } catch (err) {
+        setCheckoutError(
+          err instanceof Error
+            ? err.message
+            : 'Unable to start Paystack checkout.'
+        );
+      } finally {
+        setSubmittingPlan(null);
+      }
+      return;
+    }
+
+    // Preview mode when Paystack keys are not yet connected
     setPlan(nextPlan);
     setUsed(0);
     setErrorMessage(null);
     setModalOpen(false);
+  };
+
+  const handleManagePaystackBilling = async () => {
+    if (!isValidBillingEmail(billingEmail)) return;
+    setCheckoutError(null);
+    setIsManagingBilling(true);
+    try {
+      const link = await requestPaystackManageLink(billingEmail.trim());
+      window.location.assign(link);
+    } catch (err) {
+      setCheckoutError(
+        err instanceof Error
+          ? err.message
+          : 'Unable to open Paystack billing portal.'
+      );
+    } finally {
+      setIsManagingBilling(false);
+    }
   };
 
   return (
@@ -280,6 +455,27 @@ export default function App() {
       />
 
       <main className="flex-1 w-full max-w-[1160px] mx-auto px-4 sm:px-8 py-6 sm:py-8">
+        {statusNotice && (
+          <div
+            role="status"
+            className={`mb-5 rounded-xl border px-4 py-3 flex items-center justify-between gap-3 text-xs ${
+              statusNotice.tone === 'success'
+                ? 'bg-white dark:bg-slate-900 border-emerald-200 dark:border-emerald-900/60 text-emerald-700 dark:text-emerald-300'
+                : 'bg-white dark:bg-slate-900 border-rose-200 dark:border-rose-900/60 text-rose-700 dark:text-rose-300'
+            }`}
+          >
+            <span>{statusNotice.message}</span>
+            <button
+              type="button"
+              onClick={() => setStatusNotice(null)}
+              aria-label="Dismiss notification"
+              className="text-slate-400 hover:text-slate-600 dark:hover:text-slate-200 p-0.5 rounded"
+            >
+              <X className="w-3.5 h-3.5" aria-hidden="true" />
+            </button>
+          </div>
+        )}
+
         {activeTab === 'calculator' ? (
           <section className="space-y-5 min-w-0">
             <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
@@ -331,7 +527,15 @@ export default function App() {
         ) : (
           <PlansView
             currentPlan={plan}
+            billingEmail={billingEmail}
+            onBillingEmailChange={setBillingEmail}
+            paystackConfigured={Boolean(paystackConfig?.configured)}
+            subscriptionRecord={subscriptionRecord}
+            submittingPlan={submittingPlan}
+            checkoutError={checkoutError}
             onSelectPlan={handleSelectPlan}
+            onManagePaystackBilling={handleManagePaystackBilling}
+            isManagingBilling={isManagingBilling}
             isDark={isDark}
             onToggleTheme={() => setIsDark((prev) => !prev)}
           />
@@ -344,6 +548,10 @@ export default function App() {
         isOpen={modalOpen}
         reason={modalReason}
         currentPlan={plan}
+        billingEmail={billingEmail}
+        paystackConfigured={Boolean(paystackConfig?.configured)}
+        isSubmitting={submittingPlan !== null}
+        checkoutError={checkoutError}
         onClose={() => setModalOpen(false)}
         onConfirmPlan={handleSelectPlan}
       />

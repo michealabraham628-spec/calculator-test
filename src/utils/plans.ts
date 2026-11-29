@@ -74,7 +74,14 @@ export const STORAGE_KEYS = {
   used: 'numera_simple_used_v2',
   history: 'numera_simple_history_v2',
   theme: 'numera_theme_v1',
+  billingEmail: 'numera_billing_email_v1',
 } as const;
+
+export function isValidBillingEmail(email: string): boolean {
+  const trimmed = email.trim();
+  if (trimmed.length < 5 || trimmed.length > 254) return false;
+  return /^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(trimmed);
+}
 
 export function getRemainingCalculations(plan: PlanId, used: number): number | null {
   const limit = PLANS[plan].limit;
