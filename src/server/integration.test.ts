@@ -629,3 +629,155 @@ test('enforces authentication, email verification, password reset, and server-si
     await srv.close();
   }
 });
+
+test('computes adEligible accurately for guests, Free, Pro, Business, and subscription lookup errors', async () => {
+  const { app, dataStore, usersByEmail } = createMockTestServer();
+  const srv = await startEphemeral(app);
+  try {
+    // 1. Unauthenticated guest -> confirmed adEligible = true
+    const guestSession = await fetch(`${srv.baseUrl}/api/auth/session`);
+    assert.equal(guestSession.status, 200);
+    const guestJson = (await guestSession.json()) as {
+      authenticated: boolean;
+      effectivePlan: string;
+      adEligible: boolean;
+      subscriptionVerified: boolean;
+    };
+    assert.equal(guestJson.authenticated, false);
+    assert.equal(guestJson.effectivePlan, 'free');
+    assert.equal(guestJson.adEligible, true);
+    assert.equal(guestJson.subscriptionVerified, true);
+
+    // 2. Register & sign in a Free user -> adEligible = true on session and dashboard
+    await fetch(`${srv.baseUrl}/api/auth/register`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        email: 'bob@example.com',
+        password: 'Password123!',
+        fullName: 'Bob Free',
+      }),
+    });
+    usersByEmail.get('bob@example.com')!.confirmed = true;
+    const bobLogin = await fetch(`${srv.baseUrl}/api/auth/login`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ email: 'bob@example.com', password: 'Password123!' }),
+    });
+    const bobCookie = extractCookies(bobLogin);
+
+    const freeSession = await fetch(`${srv.baseUrl}/api/auth/session`, {
+      headers: { Cookie: bobCookie },
+    });
+    const freeSessionJson = (await freeSession.json()) as {
+      effectivePlan: string;
+      adEligible: boolean;
+      subscriptionVerified: boolean;
+    };
+    assert.equal(freeSessionJson.effectivePlan, 'free');
+    assert.equal(freeSessionJson.adEligible, true);
+    assert.equal(freeSessionJson.subscriptionVerified, true);
+
+    const freeDash = await fetch(`${srv.baseUrl}/api/dashboard`, {
+      headers: { Cookie: bobCookie },
+    });
+    const freeDashJson = (await freeDash.json()) as {
+      effectivePlan: string;
+      adEligible: boolean;
+      subscriptionVerified: boolean;
+    };
+    assert.equal(freeDashJson.effectivePlan, 'free');
+    assert.equal(freeDashJson.adEligible, true);
+    assert.equal(freeDashJson.subscriptionVerified, true);
+
+    // 3. Active Pro subscriber -> adEligible = false
+    const futureDate = new Date(Date.now() + 20 * 24 * 60 * 60 * 1000).toISOString();
+    await dataStore.upsertSubscription({
+      email: 'bob@example.com',
+      userId: usersByEmail.get('bob@example.com')!.id,
+      planId: 'pro',
+      currency: 'NGN',
+      status: 'active',
+      subscriptionCode: 'SUB_bob_pro',
+      customerCode: 'CUS_bob',
+      planCode: 'PLN_pro_ngn',
+      lastReference: 'ref_bob_pro',
+      currentPeriodStart: new Date().toISOString(),
+      currentPeriodEnd: futureDate,
+      nextPaymentDate: futureDate,
+      cancelledAt: null,
+      updatedAt: new Date().toISOString(),
+    });
+
+    const proSession = await fetch(`${srv.baseUrl}/api/auth/session`, {
+      headers: { Cookie: bobCookie },
+    });
+    const proSessionJson = (await proSession.json()) as {
+      effectivePlan: string;
+      adEligible: boolean;
+      subscriptionVerified: boolean;
+    };
+    assert.equal(proSessionJson.effectivePlan, 'pro');
+    assert.equal(proSessionJson.adEligible, false);
+    assert.equal(proSessionJson.subscriptionVerified, true);
+
+    const proDash = await fetch(`${srv.baseUrl}/api/dashboard`, {
+      headers: { Cookie: bobCookie },
+    });
+    const proDashJson = (await proDash.json()) as {
+      effectivePlan: string;
+      adEligible: boolean;
+    };
+    assert.equal(proDashJson.effectivePlan, 'pro');
+    assert.equal(proDashJson.adEligible, false);
+
+    // 4. Active Business subscriber -> adEligible = false
+    await dataStore.upsertSubscription({
+      email: 'bob@example.com',
+      userId: usersByEmail.get('bob@example.com')!.id,
+      planId: 'business',
+      currency: 'NGN',
+      status: 'active',
+      subscriptionCode: 'SUB_bob_biz',
+      customerCode: 'CUS_bob',
+      planCode: 'PLN_biz_ngn',
+      lastReference: 'ref_bob_biz',
+      currentPeriodStart: new Date().toISOString(),
+      currentPeriodEnd: futureDate,
+      nextPaymentDate: futureDate,
+      cancelledAt: null,
+      updatedAt: new Date().toISOString(),
+    });
+
+    const bizSession = await fetch(`${srv.baseUrl}/api/auth/session`, {
+      headers: { Cookie: bobCookie },
+    });
+    const bizSessionJson = (await bizSession.json()) as {
+      effectivePlan: string;
+      adEligible: boolean;
+    };
+    assert.equal(bizSessionJson.effectivePlan, 'business');
+    assert.equal(bizSessionJson.adEligible, false);
+
+    // 5. Subscription verification failure in /api/auth/session -> fails closed (adEligible = false)
+    const origGetSub = dataStore.getSubscriptionByUserId.bind(dataStore);
+    dataStore.getSubscriptionByUserId = async () => {
+      throw new Error('Simulated DB outage');
+    };
+    try {
+      const errSession = await fetch(`${srv.baseUrl}/api/auth/session`, {
+        headers: { Cookie: bobCookie },
+      });
+      const errJson = (await errSession.json()) as {
+        adEligible: boolean;
+        subscriptionVerified: boolean;
+      };
+      assert.equal(errJson.adEligible, false);
+      assert.equal(errJson.subscriptionVerified, false);
+    } finally {
+      dataStore.getSubscriptionByUserId = origGetSub;
+    }
+  } finally {
+    await srv.close();
+  }
+});

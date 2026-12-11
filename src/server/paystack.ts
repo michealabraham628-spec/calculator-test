@@ -665,6 +665,10 @@ export function resolveEffectivePlan(
   return record.planId;
 }
 
+export function isAdEligibleForPlan(effectivePlan: PlanId): boolean {
+  return effectivePlan === 'free';
+}
+
 export function processPaystackWebhookEvent(
   eventPayload: unknown,
   config: PaystackServerConfig,

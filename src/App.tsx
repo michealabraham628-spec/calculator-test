@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { LineChart, Lock, X } from 'lucide-react';
+import { AdBanner } from './components/AdBanner';
 import { AuthModal, type AuthModalMode } from './components/AuthModal';
 import { CalculatorPanel } from './components/CalculatorPanel';
 import { DashboardView } from './components/DashboardView';
@@ -11,6 +12,7 @@ import { LimitBanner } from './components/LimitBanner';
 import { PlansView } from './components/PlansView';
 import { ThemeToggle } from './components/ThemeToggle';
 import { UpgradeModal } from './components/UpgradeModal';
+import { shouldDisplayAds, type EntitlementStatus } from './utils/adsterra';
 import {
   appendDigitOrDot,
   appendExponent,
@@ -136,6 +138,13 @@ export default function App() {
     useState<PaystackSubscriptionRecord | null>(null);
   const [dashboardData, setDashboardData] = useState<DashboardResponse | null>(null);
   const [dashboardLoading, setDashboardLoading] = useState<boolean>(false);
+  const [entitlementStatus, setEntitlementStatus] =
+    useState<EntitlementStatus>('loading');
+  const [adEligible, setAdEligible] = useState<boolean>(false);
+  const [isVerifyingPaystack, setIsVerifyingPaystack] = useState<boolean>(() => {
+    const sp = new URLSearchParams(window.location.search);
+    return Boolean(sp.get('reference') || sp.get('trxref'));
+  });
 
   const [expression, setExpression] = useState<string>('');
   const [resultDisplay, setResultDisplay] = useState<string>('0');
@@ -200,12 +209,22 @@ export default function App() {
         fetchRuntimeConfig(),
         fetchAuthSession(),
       ]);
+      const verifiedFlag = sess.subscriptionVerified !== false;
+      const serverAdEligible =
+        typeof sess.adEligible === 'boolean'
+          ? sess.adEligible
+          : sess.effectivePlan === 'free';
+
       setRuntimeConfig(cfg);
       setDetectedCountry(sess.detectedCountry ?? cfg.detectedCountry);
       setAuthUser(sess.user);
       setPlan(sess.effectivePlan);
       setUsed(sess.usage.used);
       setSubscriptionRecord(sess.subscription);
+      setEntitlementStatus(verifiedFlag ? 'verified' : 'error');
+      setAdEligible(
+        verifiedFlag && serverAdEligible && sess.effectivePlan === 'free'
+      );
 
       if (sess.authenticated && sess.profile?.preferredCurrency) {
         setCurrency(sess.profile.preferredCurrency);
@@ -246,6 +265,8 @@ export default function App() {
         await new Promise((resolve) => setTimeout(resolve, 1200));
         return syncSessionAndDashboard(attempt + 1);
       }
+      setEntitlementStatus('error');
+      setAdEligible(false);
       if (apiErr?.status === 404) {
         const endpoint = apiErr.requestUrl || '/api/config';
         setStatusNotice({
@@ -261,11 +282,21 @@ export default function App() {
     setDashboardLoading(true);
     try {
       const data = await fetchDashboardData();
+      const verifiedFlag = data.subscriptionVerified !== false;
+      const serverAdEligible =
+        typeof data.adEligible === 'boolean'
+          ? data.adEligible
+          : data.effectivePlan === 'free';
+
       setDashboardData(data);
       setPlan(data.effectivePlan);
       setUsed(data.usage.used);
       setSubscriptionRecord(data.subscription);
       setCurrency(data.profile.preferredCurrency);
+      setEntitlementStatus(verifiedFlag ? 'verified' : 'error');
+      setAdEligible(
+        verifiedFlag && serverAdEligible && data.effectivePlan === 'free'
+      );
       if (data.calculations.length > 0) {
         setHistory(
           data.calculations.map((item) => ({
@@ -277,7 +308,8 @@ export default function App() {
         );
       }
     } catch {
-      // ignore dashboard load failure if session lapsed
+      setDashboardData(null);
+      setAdEligible(false);
     } finally {
       setDashboardLoading(false);
     }
@@ -285,11 +317,13 @@ export default function App() {
 
   const verifyReferenceNow = useCallback(
     async (reference: string) => {
+      setIsVerifyingPaystack(true);
       try {
         const res = await verifyPaystackTransaction(reference);
         setPlan(res.planId);
         setUsed(0);
         setSubscriptionRecord(res.subscription);
+        setAdEligible(false);
         setStatusNotice({
           tone: 'success',
           message: `Paystack payment verified. ${PLANS[res.planId].name} (${res.currency}) is now active.`,
@@ -304,6 +338,8 @@ export default function App() {
               ? err.message
               : 'Could not verify Paystack payment.',
         });
+      } finally {
+        setIsVerifyingPaystack(false);
       }
     },
     [loadDashboard, syncSessionAndDashboard]
@@ -409,10 +445,13 @@ export default function App() {
           await verifyReferenceNow(paystackRef);
         } else {
           setPendingPaystackRef(paystackRef);
+          setIsVerifyingPaystack(false);
           setAuthModalMode('login');
           setAuthModalSubtitle('Sign in to finish verifying your Paystack payment.');
           setAuthModalOpen(true);
         }
+      } else {
+        setIsVerifyingPaystack(false);
       }
     };
 
@@ -427,6 +466,27 @@ export default function App() {
       loadDashboard();
     }
   }, [activeTab, authUser, loadDashboard]);
+
+  const hasPendingPaymentVerification =
+    isVerifyingPaystack || Boolean(pendingPaystackRef);
+  const canShowCalculatorAds = shouldDisplayAds({
+    entitlementStatus,
+    adEligible,
+    plan,
+    hasPendingPaymentVerification,
+  });
+  const canShowDashboardAds =
+    Boolean(authUser) &&
+    shouldDisplayAds({
+      entitlementStatus,
+      adEligible,
+      plan,
+      hasPendingPaymentVerification,
+      requireDashboardVerification: true,
+      dashboardLoading,
+      dashboardLoaded: dashboardData !== null,
+      dashboardPlan: dashboardData?.effectivePlan ?? null,
+    });
 
   const canUseScientific = plan === 'pro' || plan === 'business';
   const effectiveScientificMode = canUseScientific && scientificMode;
@@ -790,6 +850,8 @@ export default function App() {
   };
 
   const handleLogout = async () => {
+    setEntitlementStatus('loading');
+    setAdEligible(false);
     await logoutAccount();
     setAuthUser(null);
     setDashboardData(null);
@@ -976,6 +1038,8 @@ export default function App() {
                 />
               </div>
             </div>
+
+            <AdBanner placement="calculator" isEligible={canShowCalculatorAds} />
           </section>
         ) : activeTab === 'plans' ? (
           <PlansView
@@ -1000,6 +1064,7 @@ export default function App() {
             authUser={authUser}
             dashboard={dashboardData}
             isLoading={dashboardLoading}
+            showAdBanner={canShowDashboardAds}
             currency={currency}
             paystackConfigured={Boolean(runtimeConfig?.configured)}
             paystackMode={runtimeConfig?.mode ?? 'unconfigured'}

@@ -108,6 +108,8 @@ export interface AuthSessionResponse {
   user: AuthUser | null;
   profile: UserProfile | null;
   effectivePlan: PlanId;
+  adEligible?: boolean;
+  subscriptionVerified?: boolean;
   subscription: PaystackSubscriptionRecord | null;
   usage: UsageSummary;
   detectedCountry: string | null;
@@ -118,6 +120,8 @@ export interface DashboardResponse {
   user: AuthUser;
   profile: UserProfile;
   effectivePlan: PlanId;
+  adEligible?: boolean;
+  subscriptionVerified?: boolean;
   subscription: PaystackSubscriptionRecord | null;
   usage: UsageSummary;
   transactions: PaymentTransactionItem[];

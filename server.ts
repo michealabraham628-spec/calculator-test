@@ -19,6 +19,7 @@ import {
   generatePaystackReference,
   getExpectedPlanConfig,
   getPublicPaystackConfig,
+  isAdEligibleForPlan,
   isPaidPlanId,
   isValidEmail,
   isValidPaystackReference,
@@ -701,6 +702,8 @@ export function createNumeraApp(deps: ServerDependencies = {}): {
         user: null,
         profile: null,
         effectivePlan: 'free',
+        adEligible: true,
+        subscriptionVerified: true,
         subscription: null,
         usage: {
           used: guestUsed,
@@ -727,6 +730,8 @@ export function createNumeraApp(deps: ServerDependencies = {}): {
         user,
         profile,
         effectivePlan,
+        adEligible: isAdEligibleForPlan(effectivePlan),
+        subscriptionVerified: true,
         subscription,
         usage: {
           used,
@@ -743,6 +748,8 @@ export function createNumeraApp(deps: ServerDependencies = {}): {
         user,
         profile: null,
         effectivePlan: 'free',
+        adEligible: false,
+        subscriptionVerified: false,
         subscription: null,
         usage: {
           used: 0,
@@ -800,6 +807,8 @@ export function createNumeraApp(deps: ServerDependencies = {}): {
         user,
         profile,
         effectivePlan,
+        adEligible: isAdEligibleForPlan(effectivePlan),
+        subscriptionVerified: true,
         subscription,
         usage: {
           used,
