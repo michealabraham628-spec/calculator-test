@@ -1,10 +1,24 @@
+export type AngleUnit = 'deg' | 'rad';
+
+export interface EvaluateOptions {
+  allowScientific?: boolean;
+  angleUnit?: AngleUnit;
+  variables?: Record<string, number>;
+  allowImplicitMultiplication?: boolean;
+}
+
 export type EvalResult =
   | { ok: true; value: number; formatted: string }
   | { ok: false; error: string };
 
+const SCIENTIFIC_FUNCTIONS = new Set(['sin', 'cos', 'tan', 'log', 'ln', 'sqrt']);
+const SCIENTIFIC_CONSTANTS = new Set(['pi', 'e']);
+
 type Token =
   | { type: 'number'; value: number }
-  | { type: 'op'; value: '+' | '-' | '*' | '/' | '%' }
+  | { type: 'ident'; value: string }
+  | { type: 'var'; value: string }
+  | { type: 'op'; value: '+' | '-' | '*' | '/' | '%' | '^' }
   | { type: 'lparen' }
   | { type: 'rparen' };
 
@@ -13,11 +27,17 @@ function normalizeExpression(raw: string): string {
     .replace(/×/g, '*')
     .replace(/÷/g, '/')
     .replace(/−/g, '-')
+    .replace(/√/g, 'sqrt')
+    .replace(/π/g, 'pi')
+    .replace(/²/g, '^2')
     .replace(/,/g, '')
     .trim();
 }
 
-function tokenize(input: string): { ok: true; tokens: Token[] } | { ok: false; error: string } {
+function tokenize(
+  input: string,
+  allowedVars?: Set<string>
+): { ok: true; tokens: Token[] } | { ok: false; error: string } {
   const tokens: Token[] = [];
   let i = 0;
 
@@ -30,7 +50,7 @@ function tokenize(input: string): { ok: true; tokens: Token[] } | { ok: false; e
     }
 
     if (/[0-9.]/.test(ch)) {
-      let start = i;
+      const start = i;
       let dotCount = 0;
       while (i < input.length && /[0-9.]/.test(input[i])) {
         if (input[i] === '.') {
@@ -59,10 +79,19 @@ function tokenize(input: string): { ok: true; tokens: Token[] } | { ok: false; e
         i += 1;
       }
       const ident = input.slice(start, i);
+      const lower = ident.toLowerCase();
+      if (SCIENTIFIC_FUNCTIONS.has(lower) || SCIENTIFIC_CONSTANTS.has(lower)) {
+        tokens.push({ type: 'ident', value: lower });
+        continue;
+      }
+      if (allowedVars?.has(lower)) {
+        tokens.push({ type: 'var', value: lower });
+        continue;
+      }
       return { ok: false, error: `Unknown variable "${ident}"` };
     }
 
-    if (ch === '+' || ch === '-' || ch === '*' || ch === '/' || ch === '%') {
+    if (ch === '+' || ch === '-' || ch === '*' || ch === '/' || ch === '%' || ch === '^') {
       tokens.push({ type: 'op', value: ch });
       i += 1;
       continue;
@@ -86,6 +115,50 @@ function tokenize(input: string): { ok: true; tokens: Token[] } | { ok: false; e
   return { ok: true, tokens };
 }
 
+function insertImplicitMultiplication(tokens: Token[]): Token[] {
+  if (tokens.length < 2) return tokens;
+  const out: Token[] = [];
+  const endsValue = (t: Token): boolean =>
+    t.type === 'number' ||
+    t.type === 'var' ||
+    t.type === 'rparen' ||
+    (t.type === 'op' && t.value === '%') ||
+    (t.type === 'ident' && SCIENTIFIC_CONSTANTS.has(t.value));
+  const startsValue = (t: Token): boolean =>
+    t.type === 'number' ||
+    t.type === 'var' ||
+    t.type === 'lparen' ||
+    t.type === 'ident';
+
+  for (let i = 0; i < tokens.length; i++) {
+    const curr = tokens[i];
+    if (i > 0 && endsValue(tokens[i - 1]) && startsValue(curr)) {
+      out.push({ type: 'op', value: '*' });
+    }
+    out.push(curr);
+  }
+  return out;
+}
+
+export function expressionUsesVariableX(rawInput: string): boolean {
+  const normalized = normalizeExpression(rawInput);
+  if (!normalized) return false;
+  return /(^|[^a-zA-Z_])x($|[^a-zA-Z0-9_])/i.test(normalized);
+}
+
+export function usesScientificFeatures(rawInput: string): boolean {
+  const normalized = normalizeExpression(rawInput);
+  if (!normalized) return false;
+  const tokenized = tokenize(normalized);
+  if (!tokenized.ok) {
+    return /\^|\b(sin|cos|tan|log|ln|sqrt|pi|e)\b/i.test(normalized);
+  }
+  return tokenized.tokens.some(
+    (token) =>
+      token.type === 'ident' || (token.type === 'op' && token.value === '^')
+  );
+}
+
 export function cleanPrecision(value: number): number {
   if (!Number.isFinite(value)) return value;
   if (Object.is(value, -0) || Math.abs(value) < 1e-15) return 0;
@@ -103,20 +176,45 @@ export function formatNumber(value: number): string {
   });
 }
 
-export function evaluateExpression(rawInput: string): EvalResult {
+export function evaluateExpression(
+  rawInput: string,
+  options: EvaluateOptions = {}
+): EvalResult {
+  const allowScientific = options.allowScientific ?? true;
+  const angleUnit: AngleUnit = options.angleUnit ?? 'deg';
+  const variables = options.variables;
+  const allowedVarKeys = variables
+    ? new Set(Object.keys(variables).map((k) => k.toLowerCase()))
+    : undefined;
+
   const normalized = normalizeExpression(rawInput);
   if (!normalized) {
     return { ok: true, value: 0, formatted: '0' };
   }
 
-  const tokenized = tokenize(normalized);
+  const tokenized = tokenize(normalized, allowedVarKeys);
   if (!tokenized.ok) {
     return { ok: false, error: tokenized.error };
   }
 
-  const tokens = tokenized.tokens;
+  const tokens = options.allowImplicitMultiplication
+    ? insertImplicitMultiplication(tokenized.tokens)
+    : tokenized.tokens;
   if (tokens.length === 0) {
     return { ok: true, value: 0, formatted: '0' };
+  }
+
+  if (
+    !allowScientific &&
+    tokens.some(
+      (token) =>
+        token.type === 'ident' || (token.type === 'op' && token.value === '^')
+    )
+  ) {
+    return {
+      ok: false,
+      error: 'Scientific functions require a Pro or Business plan.',
+    };
   }
 
   let pos = 0;
@@ -175,7 +273,22 @@ export function evaluateExpression(rawInput: string): EvalResult {
       const val = parseUnary();
       return t.value === '-' ? -val : val;
     }
-    return parsePostfix();
+    return parsePower();
+  }
+
+  function parsePower(): number {
+    const left = parsePostfix();
+    const t = peek();
+    if (t && t.type === 'op' && t.value === '^') {
+      consume();
+      const right = parseUnary();
+      const powered = Math.pow(left, right);
+      if (!Number.isFinite(powered)) {
+        throw new Error('Result out of range');
+      }
+      return powered;
+    }
+    return left;
   }
 
   function parsePostfix(): number {
@@ -192,6 +305,42 @@ export function evaluateExpression(rawInput: string): EvalResult {
     return val;
   }
 
+  function applyScientificFunction(name: string, arg: number): number {
+    const toRadians = (v: number) =>
+      angleUnit === 'deg' ? (v * Math.PI) / 180 : v;
+
+    switch (name) {
+      case 'sin':
+        return Math.sin(toRadians(arg));
+      case 'cos':
+        return Math.cos(toRadians(arg));
+      case 'tan': {
+        const rad = toRadians(arg);
+        if (Math.abs(Math.cos(rad)) < 1e-12) {
+          throw new Error('Tangent is undefined at this angle');
+        }
+        return Math.tan(rad);
+      }
+      case 'log':
+        if (arg <= 0) {
+          throw new Error('Logarithm requires a positive number');
+        }
+        return Math.log10(arg);
+      case 'ln':
+        if (arg <= 0) {
+          throw new Error('Natural log requires a positive number');
+        }
+        return Math.log(arg);
+      case 'sqrt':
+        if (arg < 0) {
+          throw new Error('Square root requires a non-negative number');
+        }
+        return Math.sqrt(arg);
+      default:
+        throw new Error(`Unknown function "${name}"`);
+    }
+  }
+
   function parsePrimary(): number {
     const t = peek();
     if (!t) {
@@ -200,6 +349,35 @@ export function evaluateExpression(rawInput: string): EvalResult {
     if (t.type === 'number') {
       consume();
       return t.value;
+    }
+    if (t.type === 'var') {
+      consume();
+      const val = variables?.[t.value];
+      if (val === undefined || !Number.isFinite(val)) {
+        throw new Error(`Undefined variable "${t.value}"`);
+      }
+      return val;
+    }
+    if (t.type === 'ident') {
+      consume();
+      if (t.value === 'pi') {
+        return Math.PI;
+      }
+      if (t.value === 'e') {
+        return Math.E;
+      }
+      const openParen = peek();
+      if (!openParen || openParen.type !== 'lparen') {
+        throw new Error(`Expected "(" after ${t.value}`);
+      }
+      consume();
+      const inner = parseExpression();
+      const closing = peek();
+      if (!closing || closing.type !== 'rparen') {
+        throw new Error('Missing closing parenthesis');
+      }
+      consume();
+      return applyScientificFunction(t.value, inner);
     }
     if (t.type === 'lparen') {
       consume();
@@ -236,26 +414,32 @@ export function evaluateExpression(rawInput: string): EvalResult {
   }
 }
 
-export function tryEvaluatePreview(rawInput: string): string | null {
+export function tryEvaluatePreview(
+  rawInput: string,
+  options: EvaluateOptions = {}
+): string | null {
   const normalized = normalizeExpression(rawInput);
   if (!normalized) return null;
 
-  // Avoid flashing syntax error while user is mid-expression like "12 + "
-  if (/[+\-*/(]$/.test(normalized)) {
+  // Avoid flashing syntax error while user is mid-expression like "12 + " or "2^"
+  if (/[+\-*/^(]$/.test(normalized)) {
     return null;
   }
 
-  const res = evaluateExpression(rawInput);
+  const res = evaluateExpression(rawInput, options);
   if (!res.ok) {
     // Surface semantic / unknown variable errors immediately, suppress incomplete paren errors
-    if (res.error === 'Missing closing parenthesis' || res.error === 'Incomplete expression') {
+    if (
+      res.error === 'Missing closing parenthesis' ||
+      res.error === 'Incomplete expression'
+    ) {
       return null;
     }
     return res.error;
   }
 
-  // Only show live "= value" preview if expression has an operator or parens or %
-  if (!/[+\-*/%()]/.test(normalized)) {
+  // Only show live "= value" preview if expression has an operator, parens, %, or scientific feature
+  if (!/[+\-*/%^()]/.test(normalized) && !usesScientificFeatures(rawInput)) {
     return null;
   }
 
@@ -314,8 +498,79 @@ export function appendPercent(expr: string, lastResult: string, justEvaluated: b
   const base = justEvaluated ? lastResult.replace(/,/g, '') : expr;
   if (!base.trim()) return '0%';
   if (base.trimEnd().endsWith('%')) return base;
-  if (/[+\-*/(]\s*$/.test(base)) return base;
+  if (/[+\-*/^(]\s*$/.test(base)) return base;
   return `${base.trimEnd()}%`;
+}
+
+function endsWithValueToken(trimmedExpr: string): boolean {
+  return /([0-9.)%πe])$/i.test(trimmedExpr) || /pi$/i.test(trimmedExpr);
+}
+
+export function appendScientificFunction(
+  expr: string,
+  fnName: 'sin' | 'cos' | 'tan' | 'log' | 'ln' | 'sqrt',
+  justEvaluated: boolean
+): string {
+  const displayFn = fnName === 'sqrt' ? '√' : fnName;
+  const current = justEvaluated ? '' : expr;
+  const trimmed = current.trimEnd();
+  if (!trimmed) {
+    return `${displayFn}(`;
+  }
+  if (endsWithValueToken(trimmed)) {
+    return `${trimmed} * ${displayFn}(`;
+  }
+  return `${current}${displayFn}(`;
+}
+
+export function appendScientificConstant(
+  expr: string,
+  constantSymbol: 'π' | 'e',
+  justEvaluated: boolean
+): string {
+  const current = justEvaluated ? '' : expr;
+  const trimmed = current.trimEnd();
+  if (!trimmed) {
+    return constantSymbol;
+  }
+  if (endsWithValueToken(trimmed)) {
+    return `${trimmed} * ${constantSymbol}`;
+  }
+  return `${current}${constantSymbol}`;
+}
+
+export function appendExponent(
+  expr: string,
+  suffix: '^' | '^2',
+  lastResult: string,
+  justEvaluated: boolean
+): string {
+  let base = justEvaluated ? lastResult.replace(/,/g, '') : expr.trimEnd();
+  if (!base) {
+    base = lastResult && lastResult !== '0' ? lastResult.replace(/,/g, '') : '0';
+  }
+  if (/[+\-*/^(]$/.test(base)) {
+    return expr;
+  }
+  return `${base}${suffix}`;
+}
+
+export function appendParenthesis(
+  expr: string,
+  paren: '(' | ')',
+  justEvaluated: boolean
+): string {
+  if (paren === ')') {
+    const current = justEvaluated ? '' : expr;
+    return `${current})`;
+  }
+  const current = justEvaluated ? '' : expr;
+  const trimmed = current.trimEnd();
+  if (!trimmed) return '(';
+  if (endsWithValueToken(trimmed)) {
+    return `${trimmed} * (`;
+  }
+  return `${current}(`;
 }
 
 export function toggleSign(expr: string, lastResult: string, justEvaluated: boolean): string {
@@ -344,6 +599,10 @@ export function backspaceExpression(expr: string): string {
   if (!expr) return '';
   if (/\s[+\-*/]\s$/.test(expr)) {
     return expr.slice(0, -3);
+  }
+  const fnMatch = expr.match(/(?:sin|cos|tan|log|ln|sqrt|√)\($/);
+  if (fnMatch) {
+    return expr.slice(0, -fnMatch[0].length);
   }
   return expr.slice(0, -1);
 }

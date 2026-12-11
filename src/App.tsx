@@ -1,9 +1,10 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { X } from 'lucide-react';
+import { LineChart, Lock, X } from 'lucide-react';
 import { AuthModal, type AuthModalMode } from './components/AuthModal';
 import { CalculatorPanel } from './components/CalculatorPanel';
 import { DashboardView } from './components/DashboardView';
 import { Footer } from './components/Footer';
+import { GraphPanel } from './components/GraphPanel';
 import { Header, type ActiveTab } from './components/Header';
 import { HistoryPanel } from './components/HistoryPanel';
 import { LimitBanner } from './components/LimitBanner';
@@ -12,12 +13,19 @@ import { ThemeToggle } from './components/ThemeToggle';
 import { UpgradeModal } from './components/UpgradeModal';
 import {
   appendDigitOrDot,
+  appendExponent,
   appendOperator,
+  appendParenthesis,
   appendPercent,
+  appendScientificConstant,
+  appendScientificFunction,
   backspaceExpression,
   evaluateExpression,
+  expressionUsesVariableX,
   toggleSign,
   tryEvaluatePreview,
+  usesScientificFeatures,
+  type AngleUnit,
 } from './utils/calculator';
 import {
   cancelPaystackSubscription,
@@ -133,9 +141,18 @@ export default function App() {
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
   const [justEvaluated, setJustEvaluated] = useState<boolean>(false);
   const [isEvaluating, setIsEvaluating] = useState<boolean>(false);
+  const [scientificMode, setScientificMode] = useState<boolean>(false);
+  const [angleUnit, setAngleUnit] = useState<AngleUnit>('deg');
+  const [showGraph, setShowGraph] = useState<boolean>(false);
+  const [graphExpression, setGraphExpression] = useState<string>('sin(x)');
+  const [graphAngleUnit, setGraphAngleUnit] = useState<AngleUnit>('rad');
+  const [graphSyncedFromCalculator, setGraphSyncedFromCalculator] =
+    useState<boolean>(false);
 
   const [modalOpen, setModalOpen] = useState<boolean>(false);
-  const [modalReason, setModalReason] = useState<'limit_reached' | 'manual'>('manual');
+  const [modalReason, setModalReason] = useState<
+    'limit_reached' | 'manual' | 'scientific_locked' | 'graphing_locked'
+  >('manual');
   const [authModalOpen, setAuthModalOpen] = useState<boolean>(false);
   const [authModalMode, setAuthModalMode] = useState<AuthModalMode>('login');
   const [authModalSubtitle, setAuthModalSubtitle] = useState<string | undefined>(undefined);
@@ -410,11 +427,35 @@ export default function App() {
     }
   }, [activeTab, authUser, loadDashboard]);
 
+  const canUseScientific = plan === 'pro' || plan === 'business';
+  const effectiveScientificMode = canUseScientific && scientificMode;
+  const effectiveGraphOpen = canUseScientific && showGraph;
   const isBlocked = isPlanLimitReached(plan, used);
+  const calcHasVarX = canUseScientific && expressionUsesVariableX(expression);
   const preview =
-    !isBlocked && !justEvaluated ? tryEvaluatePreview(expression) : null;
+    !isBlocked && !justEvaluated
+      ? calcHasVarX
+        ? 'Graphing: f(x) updated live'
+        : tryEvaluatePreview(expression, {
+            allowScientific: canUseScientific,
+            angleUnit,
+          })
+      : null;
 
-  const openUpgradeModal = (reason: 'limit_reached' | 'manual' = 'manual') => {
+  useEffect(() => {
+    if (!canUseScientific && (scientificMode || showGraph)) {
+      setScientificMode(false);
+      setShowGraph(false);
+    }
+  }, [canUseScientific, scientificMode, showGraph]);
+
+  const openUpgradeModal = (
+    reason:
+      | 'limit_reached'
+      | 'manual'
+      | 'scientific_locked'
+      | 'graphing_locked' = 'manual'
+  ) => {
     setCheckoutError(null);
     setModalReason(reason);
     setModalOpen(true);
@@ -452,6 +493,11 @@ export default function App() {
     setErrorMessage(null);
     setJustEvaluated(false);
     setExpression(value);
+    if (canUseScientific && expressionUsesVariableX(value)) {
+      setGraphExpression(value);
+      setGraphSyncedFromCalculator(true);
+      setShowGraph(true);
+    }
   };
 
   const handleDigitOrDot = (char: string) => {
@@ -481,6 +527,68 @@ export default function App() {
     }
     setErrorMessage(null);
     setExpression((prev) => appendPercent(prev, resultDisplay, justEvaluated));
+    setJustEvaluated(false);
+  };
+
+  const handleScientificFunction = (
+    fnName: 'sin' | 'cos' | 'tan' | 'log' | 'ln' | 'sqrt'
+  ) => {
+    if (!canUseScientific) {
+      openUpgradeModal('scientific_locked');
+      return;
+    }
+    if (isBlocked) {
+      openUpgradeModal('limit_reached');
+      return;
+    }
+    setErrorMessage(null);
+    setExpression((prev) => appendScientificFunction(prev, fnName, justEvaluated));
+    setJustEvaluated(false);
+  };
+
+  const handleScientificConstant = (constantSymbol: 'π' | 'e') => {
+    if (!canUseScientific) {
+      openUpgradeModal('scientific_locked');
+      return;
+    }
+    if (isBlocked) {
+      openUpgradeModal('limit_reached');
+      return;
+    }
+    setErrorMessage(null);
+    setExpression((prev) =>
+      appendScientificConstant(prev, constantSymbol, justEvaluated)
+    );
+    setJustEvaluated(false);
+  };
+
+  const handleExponent = (suffix: '^' | '^2') => {
+    if (!canUseScientific) {
+      openUpgradeModal('scientific_locked');
+      return;
+    }
+    if (isBlocked) {
+      openUpgradeModal('limit_reached');
+      return;
+    }
+    setErrorMessage(null);
+    setExpression((prev) =>
+      appendExponent(prev, suffix, resultDisplay, justEvaluated)
+    );
+    setJustEvaluated(false);
+  };
+
+  const handleParenthesis = (paren: '(' | ')') => {
+    if (!canUseScientific) {
+      openUpgradeModal('scientific_locked');
+      return;
+    }
+    if (isBlocked) {
+      openUpgradeModal('limit_reached');
+      return;
+    }
+    setErrorMessage(null);
+    setExpression((prev) => appendParenthesis(prev, paren, justEvaluated));
     setJustEvaluated(false);
   };
 
@@ -520,7 +628,24 @@ export default function App() {
       return;
     }
 
-    const localCheck = evaluateExpression(trimmed);
+    if (!canUseScientific && usesScientificFeatures(trimmed)) {
+      setErrorMessage('Scientific functions require a Pro or Business plan.');
+      openUpgradeModal('scientific_locked');
+      return;
+    }
+
+    if (canUseScientific && expressionUsesVariableX(trimmed)) {
+      setErrorMessage(null);
+      setGraphExpression(trimmed);
+      setGraphSyncedFromCalculator(true);
+      setShowGraph(true);
+      return;
+    }
+
+    const localCheck = evaluateExpression(trimmed, {
+      allowScientific: canUseScientific,
+      angleUnit,
+    });
     if (!localCheck.ok) {
       setErrorMessage(localCheck.error);
       return;
@@ -528,7 +653,7 @@ export default function App() {
 
     setIsEvaluating(true);
     try {
-      const serverRes = await evaluateCalculationOnServer(trimmed);
+      const serverRes = await evaluateCalculationOnServer(trimmed, angleUnit);
       setErrorMessage(null);
       setResultDisplay(serverRes.formatted);
       setJustEvaluated(true);
@@ -558,10 +683,16 @@ export default function App() {
         openUpgradeModal('limit_reached');
       }
     } catch (err) {
-      const apiErr = err as Error & { limitReached?: boolean };
+      const apiErr = err as Error & {
+        limitReached?: boolean;
+        upgradeRequired?: boolean;
+      };
       if (apiErr.limitReached) {
         await syncSessionAndDashboard();
         openUpgradeModal('limit_reached');
+      } else if (apiErr.upgradeRequired) {
+        await syncSessionAndDashboard();
+        openUpgradeModal('scientific_locked');
       }
       setErrorMessage(apiErr.message || 'Calculation failed.');
     } finally {
@@ -740,10 +871,35 @@ export default function App() {
                   {getPlanStatusSummary(plan, used, currency)}
                 </p>
               </div>
-              <ThemeToggle
-                isDark={isDark}
-                onToggle={() => setIsDark((prev) => !prev)}
-              />
+              <div className="flex items-center gap-2.5 shrink-0">
+                <button
+                  type="button"
+                  aria-pressed={effectiveGraphOpen}
+                  onClick={() => {
+                    if (!canUseScientific) {
+                      openUpgradeModal('graphing_locked');
+                      return;
+                    }
+                    setShowGraph((prev) => !prev);
+                  }}
+                  className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border text-xs font-medium transition-colors whitespace-nowrap shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-600 ${
+                    effectiveGraphOpen
+                      ? 'bg-blue-600 border-blue-600 text-white'
+                      : 'bg-white dark:bg-slate-900 border-slate-200 dark:border-slate-800 text-slate-700 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-800'
+                  }`}
+                >
+                  {!canUseScientific ? (
+                    <Lock className="w-3.5 h-3.5 text-slate-400" aria-hidden="true" />
+                  ) : (
+                    <LineChart className="w-3.5 h-3.5" aria-hidden="true" />
+                  )}
+                  <span>Graph</span>
+                </button>
+                <ThemeToggle
+                  isDark={isDark}
+                  onToggle={() => setIsDark((prev) => !prev)}
+                />
+              </div>
             </div>
 
             {isBlocked && (
@@ -761,21 +917,56 @@ export default function App() {
                 preview={preview}
                 errorMessage={errorMessage}
                 isBlocked={isBlocked}
+                canUseScientific={canUseScientific}
+                isScientific={effectiveScientificMode}
+                angleUnit={angleUnit}
+                onToggleScientific={(enabled) => {
+                  setScientificMode(enabled);
+                  if (enabled && canUseScientific) {
+                    setShowGraph(true);
+                  }
+                }}
+                onToggleAngleUnit={() =>
+                  setAngleUnit((prev) => (prev === 'deg' ? 'rad' : 'deg'))
+                }
+                onRequestScientificUpgrade={() =>
+                  openUpgradeModal('scientific_locked')
+                }
                 onExpressionChange={handleExpressionChange}
                 onDigitOrDot={handleDigitOrDot}
                 onOperator={handleOperator}
                 onPercent={handlePercent}
                 onToggleSign={handleToggleSign}
+                onScientificFunction={handleScientificFunction}
+                onScientificConstant={handleScientificConstant}
+                onExponent={handleExponent}
+                onParenthesis={handleParenthesis}
                 onBackspace={handleBackspace}
                 onClear={handleClear}
                 onEvaluate={handleEvaluate}
               />
 
-              <HistoryPanel
-                items={history}
-                onRecall={handleRecallHistory}
-                onClear={handleClearHistory}
-              />
+              <div className="lg:col-span-5 min-w-0 space-y-6">
+                {effectiveGraphOpen && (
+                  <GraphPanel
+                    expression={graphExpression}
+                    onExpressionChange={(nextExpr) => {
+                      setGraphExpression(nextExpr);
+                      setGraphSyncedFromCalculator(false);
+                    }}
+                    angleUnit={graphAngleUnit}
+                    onAngleUnitChange={setGraphAngleUnit}
+                    syncedFromCalculator={graphSyncedFromCalculator}
+                    onClose={() => setShowGraph(false)}
+                  />
+                )}
+
+                <HistoryPanel
+                  items={history}
+                  onRecall={handleRecallHistory}
+                  onClear={handleClearHistory}
+                />
+              </div>
             </div>
           </section>
         ) : activeTab === 'plans' ? (

@@ -54,7 +54,11 @@ import {
   type AuthUser,
   type SupabaseAuthClient,
 } from './src/server/supabaseAuth.ts';
-import { evaluateExpression } from './src/utils/calculator.ts';
+import {
+  evaluateExpression,
+  usesScientificFeatures,
+  type AngleUnit,
+} from './src/utils/calculator.ts';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -814,7 +818,12 @@ export function createNumeraApp(deps: ServerDependencies = {}): {
   // --- Server-Enforced Calculations & Quotas ---
   app.post('/api/calculations/evaluate', async (req: RequestWithAuth, res: Response) => {
     const body = typeof req.body === 'object' && req.body !== null ? req.body : {};
-    const { expression } = body as { expression?: unknown };
+    const { expression, angleUnit: rawAngleUnit } = body as {
+      expression?: unknown;
+      angleUnit?: unknown;
+    };
+    const angleUnit: AngleUnit = rawAngleUnit === 'rad' ? 'rad' : 'deg';
+
     if (typeof expression !== 'string' || !expression.trim()) {
       res.status(400).json({ error: 'Expression is required.' });
       return;
@@ -824,9 +833,20 @@ export function createNumeraApp(deps: ServerDependencies = {}): {
       return;
     }
 
+    const isScientificExpr = usesScientificFeatures(expression);
     const user = await attachAuth(req, res);
 
     if (!user) {
+      if (isScientificExpr) {
+        res.status(403).json({
+          error:
+            'Scientific calculator functions (sin, cos, tan, log, ln, exponents) require a Pro or Business plan.',
+          upgradeRequired: true,
+          effectivePlan: 'free',
+        });
+        return;
+      }
+
       const cookies = parseCookieHeader(req.get('cookie'));
       const used = readGuestQuotaFromCookies(cookies, sessionSecret);
       const limit = PLAN_LIMITS.free;
@@ -846,7 +866,10 @@ export function createNumeraApp(deps: ServerDependencies = {}): {
         return;
       }
 
-      const evalResult = evaluateExpression(expression);
+      const evalResult = evaluateExpression(expression, {
+        allowScientific: false,
+        angleUnit,
+      });
       if (!evalResult.ok) {
         res.status(400).json({ error: evalResult.error });
         return;
@@ -872,6 +895,18 @@ export function createNumeraApp(deps: ServerDependencies = {}): {
     try {
       const subscription = await resolveSubscriptionForUser(user);
       const effectivePlan = resolveEffectivePlan(subscription);
+      const canUseScientific = effectivePlan === 'pro' || effectivePlan === 'business';
+
+      if (isScientificExpr && !canUseScientific) {
+        res.status(403).json({
+          error:
+            'Scientific calculator functions (sin, cos, tan, log, ln, exponents) require a Pro or Business plan.',
+          upgradeRequired: true,
+          effectivePlan,
+        });
+        return;
+      }
+
       const periodKey = getUsagePeriodKey(subscription);
       const used = await dataStore.getMonthlyUsage(user.id, periodKey);
       const limit = PLAN_LIMITS[effectivePlan];
@@ -894,7 +929,10 @@ export function createNumeraApp(deps: ServerDependencies = {}): {
         return;
       }
 
-      const evalResult = evaluateExpression(expression);
+      const evalResult = evaluateExpression(expression, {
+        allowScientific: canUseScientific,
+        angleUnit,
+      });
       if (!evalResult.ok) {
         res.status(400).json({ error: evalResult.error });
         return;
@@ -902,7 +940,7 @@ export function createNumeraApp(deps: ServerDependencies = {}): {
 
       const nextUsed = await dataStore.incrementMonthlyUsage(user.id, periodKey);
       let savedRecord = null;
-      if (effectivePlan === 'pro' || effectivePlan === 'business') {
+      if (canUseScientific) {
         savedRecord = await dataStore.insertCalculation({
           userId: user.id,
           email: user.email,

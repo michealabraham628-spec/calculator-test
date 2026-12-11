@@ -2,12 +2,17 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
   appendDigitOrDot,
+  appendExponent,
   appendOperator,
+  appendParenthesis,
   appendPercent,
+  appendScientificConstant,
+  appendScientificFunction,
   backspaceExpression,
   evaluateExpression,
   toggleSign,
   tryEvaluatePreview,
+  usesScientificFeatures,
 } from './calculator';
 import {
   getPlanStatusSummary,
@@ -121,4 +126,78 @@ test('plan quotas and status summaries compute accurately', () => {
     getPlanStatusSummary('business', 42, 'NGN'),
     'Business Plan (₦5,000/month) · Unlimited calculations'
   );
+});
+
+test('evaluates scientific functions, constants, and exponents in deg and rad modes', () => {
+  const sinDeg = evaluateExpression('sin(30)', { angleUnit: 'deg' });
+  assert.equal(sinDeg.ok, true);
+  if (sinDeg.ok) assert.equal(sinDeg.value, 0.5);
+
+  const cosDeg = evaluateExpression('cos(60)', { angleUnit: 'deg' });
+  assert.equal(cosDeg.ok, true);
+  if (cosDeg.ok) assert.equal(cosDeg.value, 0.5);
+
+  const tanDeg = evaluateExpression('tan(45)', { angleUnit: 'deg' });
+  assert.equal(tanDeg.ok, true);
+  if (tanDeg.ok) assert.equal(tanDeg.value, 1);
+
+  const sinRad = evaluateExpression('sin(π / 2)', { angleUnit: 'rad' });
+  assert.equal(sinRad.ok, true);
+  if (sinRad.ok) assert.equal(sinRad.value, 1);
+
+  const logs = evaluateExpression('log(100) + ln(e)');
+  assert.equal(logs.ok, true);
+  if (logs.ok) assert.equal(logs.value, 3);
+
+  const root = evaluateExpression('√(144)');
+  assert.equal(root.ok, true);
+  if (root.ok) assert.equal(root.value, 12);
+
+  const exp1 = evaluateExpression('2^3^2');
+  assert.equal(exp1.ok, true);
+  if (exp1.ok) assert.equal(exp1.value, 512);
+
+  const expNeg = evaluateExpression('-2^2');
+  assert.equal(expNeg.ok, true);
+  if (expNeg.ok) assert.equal(expNeg.value, -4);
+
+  const expParenNeg = evaluateExpression('(-2)^2');
+  assert.equal(expParenNeg.ok, true);
+  if (expParenNeg.ok) assert.equal(expParenNeg.value, 4);
+
+  const expNegPow = evaluateExpression('2^-2');
+  assert.equal(expNegPow.ok, true);
+  if (expNegPow.ok) assert.equal(expNegPow.value, 0.25);
+});
+
+test('validates scientific domain errors and enforces paid-plan gating', () => {
+  assert.equal(evaluateExpression('tan(90)', { angleUnit: 'deg' }).ok, false);
+  assert.equal(evaluateExpression('log(0)').ok, false);
+  assert.equal(evaluateExpression('ln(-5)').ok, false);
+  assert.equal(evaluateExpression('sqrt(-9)').ok, false);
+
+  assert.equal(usesScientificFeatures('12 + 34'), false);
+  assert.equal(usesScientificFeatures('50%'), false);
+  assert.equal(usesScientificFeatures('sin(30)'), true);
+  assert.equal(usesScientificFeatures('2^5'), true);
+  assert.equal(usesScientificFeatures('√(9)'), true);
+
+  const gated = evaluateExpression('sin(30)', { allowScientific: false });
+  assert.equal(gated.ok, false);
+  if (!gated.ok) {
+    assert.match(gated.error, /Pro or Business/);
+  }
+
+  assert.equal(tryEvaluatePreview('sin(30)'), '= 0.5');
+});
+
+test('scientific keypad helpers format expressions cleanly', () => {
+  assert.equal(appendScientificFunction('', 'sin', false), 'sin(');
+  assert.equal(appendScientificFunction('2', 'cos', false), '2 * cos(');
+  assert.equal(appendScientificFunction('9', 'sqrt', false), '9 * √(');
+  assert.equal(appendScientificConstant('2', 'π', false), '2 * π');
+  assert.equal(appendExponent('5', '^', '0', false), '5^');
+  assert.equal(appendExponent('', '^2', '12', true), '12^2');
+  assert.equal(appendParenthesis('3', '(', false), '3 * (');
+  assert.equal(backspaceExpression('sin('), '');
 });

@@ -383,7 +383,20 @@ test('enforces authentication, email verification, password reset, and server-si
     });
     assert.equal(resetRes.status, 200);
 
-    // 5. Enforce 5-calculation Free quota server-side & block unpaid cloud history
+    // 5. Enforce 5-calculation Free quota server-side, block scientific functions, & block unpaid cloud history
+    const freeSciBlocked = await fetch(`${srv.baseUrl}/api/calculations/evaluate`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Cookie: cookie,
+        'X-Requested-With': 'Numera',
+      },
+      body: JSON.stringify({ expression: 'sin(30)' }),
+    });
+    assert.equal(freeSciBlocked.status, 403);
+    const freeSciJson = (await freeSciBlocked.json()) as { upgradeRequired?: boolean };
+    assert.equal(freeSciJson.upgradeRequired, true);
+
     for (let i = 1; i <= 5; i += 1) {
       const calcRes = await fetch(`${srv.baseUrl}/api/calculations/evaluate`, {
         method: 'POST',
@@ -515,7 +528,7 @@ test('enforces authentication, email verification, password reset, and server-si
     const dupData = (await dupVerify.json()) as { duplicate?: boolean };
     assert.equal(dupData.duplicate, true);
 
-    // 8. Paid Pro user can now evaluate and access cloud calculation history & dashboard
+    // 8. Paid Pro user can now evaluate standard + scientific expressions and access cloud calculation history & dashboard
     const proCalc = await fetch(`${srv.baseUrl}/api/calculations/evaluate`, {
       method: 'POST',
       headers: {
@@ -526,6 +539,19 @@ test('enforces authentication, email verification, password reset, and server-si
       body: JSON.stringify({ expression: '12 * 12' }),
     });
     assert.equal(proCalc.status, 200);
+
+    const proSciCalc = await fetch(`${srv.baseUrl}/api/calculations/evaluate`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Cookie: cookie,
+        'X-Requested-With': 'Numera',
+      },
+      body: JSON.stringify({ expression: 'sin(30) + 2^3', angleUnit: 'deg' }),
+    });
+    assert.equal(proSciCalc.status, 200);
+    const proSciData = (await proSciCalc.json()) as { formatted: string };
+    assert.equal(proSciData.formatted, '8.5');
 
     const dashRes = await fetch(`${srv.baseUrl}/api/dashboard`, {
       headers: { Cookie: cookie },
@@ -539,9 +565,10 @@ test('enforces authentication, email verification, password reset, and server-si
     };
     assert.equal(dashJson.effectivePlan, 'pro');
     assert.equal(dashJson.usage.limit, 100);
-    assert.equal(dashJson.usage.used, 1);
+    assert.equal(dashJson.usage.used, 2);
     assert.ok(dashJson.transactions.length >= 2);
-    assert.equal(dashJson.calculations[0].result, '144');
+    assert.equal(dashJson.calculations[0].result, '8.5');
+    assert.equal(dashJson.calculations[1].result, '144');
 
     // 9. Webhook verification & duplicate webhook deduplication
     const webhookBody = JSON.stringify({

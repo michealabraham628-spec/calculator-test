@@ -161,12 +161,14 @@ async function apiRequest<T>(url: string, init: RequestInit = {}): Promise<T> {
       requestUrl?: string;
       needsVerification?: boolean;
       limitReached?: boolean;
+      upgradeRequired?: boolean;
       payload?: unknown;
     };
     err.status = res.status;
     err.requestUrl = url;
     err.needsVerification = data.needsVerification;
     err.limitReached = data.limitReached;
+    err.upgradeRequired = Boolean((data as { upgradeRequired?: unknown }).upgradeRequired);
     err.payload = data;
     throw err;
   }
@@ -271,7 +273,10 @@ export async function fetchDashboardData(): Promise<DashboardResponse> {
   return apiRequest('/api/dashboard');
 }
 
-export async function evaluateCalculationOnServer(expression: string): Promise<{
+export async function evaluateCalculationOnServer(
+  expression: string,
+  angleUnit: 'deg' | 'rad' = 'deg'
+): Promise<{
   ok: true;
   value: number;
   formatted: string;
@@ -281,7 +286,7 @@ export async function evaluateCalculationOnServer(expression: string): Promise<{
 }> {
   return apiRequest('/api/calculations/evaluate', {
     method: 'POST',
-    body: JSON.stringify({ expression }),
+    body: JSON.stringify({ expression, angleUnit }),
   });
 }
 

@@ -11,7 +11,7 @@ import { CurrencySwitcher } from './CurrencySwitcher';
 
 interface UpgradeModalProps {
   isOpen: boolean;
-  reason: 'limit_reached' | 'manual';
+  reason: 'limit_reached' | 'manual' | 'scientific_locked' | 'graphing_locked';
   currentPlan: PlanId;
   currency: SupportedCurrency;
   authUser: AuthUser | null;
@@ -61,6 +61,8 @@ export function UpgradeModal({
   if (!isOpen) return null;
 
   const isLimitReached = reason === 'limit_reached';
+  const isScientificLocked = reason === 'scientific_locked';
+  const isGraphingLocked = reason === 'graphing_locked';
   const proPrice = PLANS.pro.prices[currency].label;
   const bizPrice = PLANS.business.prices[currency].label;
   const paystackConfigured = Boolean(runtimeConfig?.configured);
@@ -73,12 +75,20 @@ export function UpgradeModal({
     ? currentPlan === 'pro'
       ? 'Monthly calculation limit reached'
       : 'Free calculation limit reached'
-    : 'Choose a monthly plan';
+    : isGraphingLocked
+      ? 'Unlock Live Function Graphing'
+      : isScientificLocked
+        ? 'Unlock Scientific Calculator'
+        : 'Choose a monthly plan';
   const subtitle = isLimitReached
     ? currentPlan === 'pro'
       ? 'You have used all 100 Pro calculations for this month.'
       : 'You have used all 5 free calculations.'
-    : `Select Pro (${proPrice}/mo) or Business (${bizPrice}/mo).`;
+    : isGraphingLocked
+      ? 'Visualize math functions alongside the scientific calculator on Pro and Business plans.'
+      : isScientificLocked
+        ? 'Scientific functions (sin, cos, tan, log, ln, exponents) are available on Pro and Business plans.'
+        : `Select Pro (${proPrice}/mo) or Business (${bizPrice}/mo).`;
 
   const handleSubmit = (e: FormEvent) => {
     e.preventDefault();
