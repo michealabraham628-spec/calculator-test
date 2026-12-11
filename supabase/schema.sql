@@ -1,9 +1,24 @@
--- Run this SQL in your Supabase SQL Editor when connecting Numera to Supabase.
+-- Run this SQL in your Supabase SQL Editor to create/upgrade all tables and RLS policies for Numera.
 
+-- 1. User Profiles
+create table if not exists public.numera_profiles (
+  id uuid primary key references auth.users(id) on delete cascade,
+  email text not null unique,
+  full_name text,
+  preferred_currency text not null default 'USD' check (preferred_currency in ('NGN', 'USD')),
+  detected_country text,
+  created_at timestamptz not null default now(),
+  updated_at timestamptz not null default now()
+);
+
+create index if not exists idx_numera_profiles_email
+  on public.numera_profiles (lower(email));
+
+-- 2. Subscriptions (preserves existing numera_subscriptions table & rows)
 create table if not exists public.numera_subscriptions (
   email text primary key,
-  plan_id text not null check (plan_id in ('pro', 'business')),
-  status text not null check (status in ('active', 'non-renewing', 'attention', 'cancelled')),
+  plan_id text not null check (plan_id in ('free', 'pro', 'business')),
+  status text not null check (status in ('active', 'non-renewing', 'attention', 'cancelled', 'expired')),
   subscription_code text,
   customer_code text,
   last_reference text,
@@ -11,10 +26,96 @@ create table if not exists public.numera_subscriptions (
   updated_at timestamptz not null default now()
 );
 
+alter table public.numera_subscriptions
+  add column if not exists user_id uuid references auth.users(id) on delete set null,
+  add column if not exists currency text not null default 'USD',
+  add column if not exists plan_code text,
+  add column if not exists current_period_start timestamptz,
+  add column if not exists current_period_end timestamptz,
+  add column if not exists cancelled_at timestamptz;
+
+alter table public.numera_subscriptions
+  drop constraint if exists numera_subscriptions_plan_id_check;
+alter table public.numera_subscriptions
+  add constraint numera_subscriptions_plan_id_check
+  check (plan_id in ('free', 'pro', 'business'));
+
+alter table public.numera_subscriptions
+  drop constraint if exists numera_subscriptions_status_check;
+alter table public.numera_subscriptions
+  add constraint numera_subscriptions_status_check
+  check (status in ('active', 'non-renewing', 'attention', 'cancelled', 'expired'));
+
+alter table public.numera_subscriptions
+  drop constraint if exists numera_subscriptions_currency_check;
+alter table public.numera_subscriptions
+  add constraint numera_subscriptions_currency_check
+  check (currency in ('NGN', 'USD'));
+
+create index if not exists idx_numera_subscriptions_user_id
+  on public.numera_subscriptions (user_id)
+  where user_id is not null;
+
 create index if not exists idx_numera_subscriptions_code
   on public.numera_subscriptions (subscription_code)
   where subscription_code is not null;
 
+-- 3. Payment Transactions (idempotency + full payment history)
+create table if not exists public.numera_transactions (
+  id uuid primary key default gen_random_uuid(),
+  reference text not null unique,
+  user_id uuid references auth.users(id) on delete set null,
+  email text not null,
+  plan_id text not null check (plan_id in ('pro', 'business')),
+  currency text not null check (currency in ('NGN', 'USD')),
+  expected_amount_minor integer not null check (expected_amount_minor > 0),
+  paid_amount_minor integer,
+  status text not null check (status in ('pending', 'success', 'failed', 'abandoned', 'mismatch')),
+  paystack_transaction_id text,
+  paystack_plan_code text,
+  channel text,
+  failure_reason text,
+  paid_at timestamptz,
+  verified_at timestamptz,
+  created_at timestamptz not null default now(),
+  updated_at timestamptz not null default now()
+);
+
+create index if not exists idx_numera_transactions_email_created
+  on public.numera_transactions (lower(email), created_at desc);
+
+create index if not exists idx_numera_transactions_user_created
+  on public.numera_transactions (user_id, created_at desc)
+  where user_id is not null;
+
+-- 4. Webhook Event Deduplication & Audit
+create table if not exists public.numera_webhook_events (
+  event_key text primary key,
+  event_type text not null,
+  reference text,
+  email text,
+  payload_hash text not null,
+  status text not null check (status in ('processed', 'ignored', 'failed')),
+  processed_at timestamptz not null default now()
+);
+
+create index if not exists idx_numera_webhook_events_processed
+  on public.numera_webhook_events (processed_at desc);
+
+-- 5. Monthly Calculation Usage (server-enforced quotas)
+create table if not exists public.numera_usage (
+  id uuid primary key default gen_random_uuid(),
+  user_id uuid not null references auth.users(id) on delete cascade,
+  period_key text not null,
+  calculations_used integer not null default 0 check (calculations_used >= 0),
+  updated_at timestamptz not null default now(),
+  unique (user_id, period_key)
+);
+
+create index if not exists idx_numera_usage_user_period
+  on public.numera_usage (user_id, period_key);
+
+-- 6. Cloud Calculation History
 create table if not exists public.numera_calculations (
   id uuid primary key default gen_random_uuid(),
   email text not null,
@@ -23,8 +124,60 @@ create table if not exists public.numera_calculations (
   created_at timestamptz not null default now()
 );
 
+alter table public.numera_calculations
+  add column if not exists user_id uuid references auth.users(id) on delete cascade;
+
 create index if not exists idx_numera_calculations_email_created
   on public.numera_calculations (email, created_at desc);
 
+create index if not exists idx_numera_calculations_user_created
+  on public.numera_calculations (user_id, created_at desc)
+  where user_id is not null;
+
+-- 7. Row Level Security (server uses sb_secret_/service_role; direct client reads scoped to owner)
+alter table public.numera_profiles enable row level security;
 alter table public.numera_subscriptions enable row level security;
+alter table public.numera_transactions enable row level security;
+alter table public.numera_webhook_events enable row level security;
+alter table public.numera_usage enable row level security;
 alter table public.numera_calculations enable row level security;
+
+drop policy if exists "Users can view own profile" on public.numera_profiles;
+create policy "Users can view own profile"
+  on public.numera_profiles for select
+  using (auth.uid() = id);
+
+drop policy if exists "Users can update own profile" on public.numera_profiles;
+create policy "Users can update own profile"
+  on public.numera_profiles for update
+  using (auth.uid() = id)
+  with check (auth.uid() = id);
+
+drop policy if exists "Users can view own subscription" on public.numera_subscriptions;
+create policy "Users can view own subscription"
+  on public.numera_subscriptions for select
+  using (
+    auth.uid() = user_id
+    or lower(coalesce(auth.jwt() ->> 'email', '')) = lower(email)
+  );
+
+drop policy if exists "Users can view own transactions" on public.numera_transactions;
+create policy "Users can view own transactions"
+  on public.numera_transactions for select
+  using (
+    auth.uid() = user_id
+    or lower(coalesce(auth.jwt() ->> 'email', '')) = lower(email)
+  );
+
+drop policy if exists "Users can view own usage" on public.numera_usage;
+create policy "Users can view own usage"
+  on public.numera_usage for select
+  using (auth.uid() = user_id);
+
+drop policy if exists "Users can view own calculations" on public.numera_calculations;
+create policy "Users can view own calculations"
+  on public.numera_calculations for select
+  using (
+    auth.uid() = user_id
+    or lower(coalesce(auth.jwt() ->> 'email', '')) = lower(email)
+  );

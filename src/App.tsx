@@ -1,6 +1,8 @@
-import { useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { X } from 'lucide-react';
+import { AuthModal, type AuthModalMode } from './components/AuthModal';
 import { CalculatorPanel } from './components/CalculatorPanel';
+import { DashboardView } from './components/DashboardView';
 import { Footer } from './components/Footer';
 import { Header, type ActiveTab } from './components/Header';
 import { HistoryPanel } from './components/HistoryPanel';
@@ -18,55 +20,62 @@ import {
   tryEvaluatePreview,
 } from './utils/calculator';
 import {
-  fetchPaystackConfig,
-  fetchPaystackSubscription,
+  cancelPaystackSubscription,
+  clearCloudHistory,
+  evaluateCalculationOnServer,
+  exchangeAuthTokens,
+  fetchAuthSession,
+  fetchCloudHistory,
+  fetchDashboardData,
+  fetchRuntimeConfig,
   initializePaystackCheckout,
+  logoutAccount,
   requestPaystackManageLink,
+  updatePreferredCurrency,
   verifyPaystackTransaction,
-  type PaystackPublicConfig,
+  type AuthUser,
+  type DashboardResponse,
   type PaystackSubscriptionRecord,
+  type RuntimePublicConfig,
 } from './utils/paystackClient';
 import {
   PLANS,
   STORAGE_KEYS,
   getPlanStatusSummary,
   isPlanLimitReached,
-  isValidBillingEmail,
   type HistoryItem,
+  type PaidPlanId,
   type PlanId,
+  type SupportedCurrency,
 } from './utils/plans';
 
-function readStoredPlan(): PlanId {
+function readStoredTheme(): boolean {
   try {
-    const raw = localStorage.getItem(STORAGE_KEYS.plan);
-    if (!raw) return 'free';
+    const raw = localStorage.getItem(STORAGE_KEYS.theme);
+    if (!raw) return false;
+    return JSON.parse(raw) === 'dark';
+  } catch {
+    return false;
+  }
+}
+
+function readStoredCurrencyOverride(): SupportedCurrency | null {
+  try {
+    const raw = localStorage.getItem(STORAGE_KEYS.currencyOverride);
+    if (!raw) return null;
     const parsed = JSON.parse(raw);
-    if (parsed === 'free' || parsed === 'pro' || parsed === 'business') {
+    if (parsed === 'NGN' || parsed === 'USD') {
       return parsed;
     }
   } catch {
     // ignore storage read error
   }
-  return 'free';
+  return null;
 }
 
-function readStoredUsed(): number {
+function readStoredGuestHistory(): HistoryItem[] {
   try {
-    const raw = localStorage.getItem(STORAGE_KEYS.used);
-    if (!raw) return 0;
-    const parsed = Number(JSON.parse(raw));
-    if (Number.isFinite(parsed) && parsed >= 0) {
-      return Math.floor(parsed);
-    }
-  } catch {
-    // ignore storage read error
-  }
-  return 0;
-}
-
-function readStoredHistory(): HistoryItem[] {
-  try {
-    const raw = localStorage.getItem(STORAGE_KEYS.history);
+    const raw = localStorage.getItem(STORAGE_KEYS.guestHistory);
     if (!raw) return [];
     const parsed = JSON.parse(raw);
     if (Array.isArray(parsed)) {
@@ -86,53 +95,63 @@ function readStoredHistory(): HistoryItem[] {
   return [];
 }
 
-function readStoredTheme(): boolean {
-  try {
-    const raw = localStorage.getItem(STORAGE_KEYS.theme);
-    if (!raw) return false;
-    return JSON.parse(raw) === 'dark';
-  } catch {
-    return false;
-  }
-}
-
-function readStoredBillingEmail(): string {
-  try {
-    const raw = localStorage.getItem(STORAGE_KEYS.billingEmail);
-    if (!raw) return '';
-    const parsed = JSON.parse(raw);
-    return typeof parsed === 'string' ? parsed : '';
-  } catch {
-    return '';
-  }
+function formatHistoryTime(iso: string): string {
+  const date = new Date(iso);
+  if (Number.isNaN(date.getTime())) return '';
+  return date.toLocaleTimeString('en-US', {
+    hour: 'numeric',
+    minute: '2-digit',
+  });
 }
 
 export default function App() {
   const [activeTab, setActiveTab] = useState<ActiveTab>('calculator');
-  const [plan, setPlan] = useState<PlanId>(readStoredPlan);
-  const [used, setUsed] = useState<number>(readStoredUsed);
-  const [history, setHistory] = useState<HistoryItem[]>(readStoredHistory);
   const [isDark, setIsDark] = useState<boolean>(readStoredTheme);
-  const [billingEmail, setBillingEmail] = useState<string>(readStoredBillingEmail);
+
+  // Authoritative server-backed plan, usage, and auth state (never read plan/used from localStorage)
+  const [authUser, setAuthUser] = useState<AuthUser | null>(null);
+  const [plan, setPlan] = useState<PlanId>('free');
+  const [used, setUsed] = useState<number>(0);
+  const [history, setHistory] = useState<HistoryItem[]>(readStoredGuestHistory);
+
+  const [currency, setCurrency] = useState<SupportedCurrency>(
+    () => readStoredCurrencyOverride() ?? 'USD'
+  );
+  const [hasManualCurrency, setHasManualCurrency] = useState<boolean>(
+    () => readStoredCurrencyOverride() !== null
+  );
+  const [detectedCountry, setDetectedCountry] = useState<string | null>(null);
+
+  const [runtimeConfig, setRuntimeConfig] = useState<RuntimePublicConfig | null>(null);
+  const [subscriptionRecord, setSubscriptionRecord] =
+    useState<PaystackSubscriptionRecord | null>(null);
+  const [dashboardData, setDashboardData] = useState<DashboardResponse | null>(null);
+  const [dashboardLoading, setDashboardLoading] = useState<boolean>(false);
 
   const [expression, setExpression] = useState<string>('');
   const [resultDisplay, setResultDisplay] = useState<string>('0');
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
   const [justEvaluated, setJustEvaluated] = useState<boolean>(false);
+  const [isEvaluating, setIsEvaluating] = useState<boolean>(false);
 
   const [modalOpen, setModalOpen] = useState<boolean>(false);
   const [modalReason, setModalReason] = useState<'limit_reached' | 'manual'>('manual');
+  const [authModalOpen, setAuthModalOpen] = useState<boolean>(false);
+  const [authModalMode, setAuthModalMode] = useState<AuthModalMode>('login');
+  const [authModalSubtitle, setAuthModalSubtitle] = useState<string | undefined>(undefined);
 
-  const [paystackConfig, setPaystackConfig] = useState<PaystackPublicConfig | null>(null);
-  const [subscriptionRecord, setSubscriptionRecord] =
-    useState<PaystackSubscriptionRecord | null>(null);
-  const [submittingPlan, setSubmittingPlan] = useState<'pro' | 'business' | null>(null);
+  const [pendingPaystackRef, setPendingPaystackRef] = useState<string | null>(null);
+  const [pendingUpgradePlan, setPendingUpgradePlan] = useState<PaidPlanId | null>(null);
+  const [submittingPlan, setSubmittingPlan] = useState<PaidPlanId | null>(null);
   const [isManagingBilling, setIsManagingBilling] = useState<boolean>(false);
   const [checkoutError, setCheckoutError] = useState<string | null>(null);
   const [statusNotice, setStatusNotice] = useState<{
     tone: 'success' | 'error';
     message: string;
   } | null>(null);
+
+  const currencyOverrideRef = useRef<boolean>(hasManualCurrency);
+  currencyOverrideRef.current = hasManualCurrency;
 
   useEffect(() => {
     const root = document.documentElement;
@@ -149,111 +168,225 @@ export default function App() {
   }, [isDark]);
 
   useEffect(() => {
+    if (authUser) return;
     try {
-      localStorage.setItem(STORAGE_KEYS.plan, JSON.stringify(plan));
+      localStorage.setItem(STORAGE_KEYS.guestHistory, JSON.stringify(history));
     } catch {
       // ignore storage write error
     }
-  }, [plan]);
+  }, [history, authUser]);
 
-  useEffect(() => {
+  const syncSessionAndDashboard = useCallback(async () => {
     try {
-      localStorage.setItem(STORAGE_KEYS.used, JSON.stringify(used));
-    } catch {
-      // ignore storage write error
-    }
-  }, [used]);
+      const [cfg, sess] = await Promise.all([
+        fetchRuntimeConfig(),
+        fetchAuthSession(),
+      ]);
+      setRuntimeConfig(cfg);
+      setDetectedCountry(sess.detectedCountry ?? cfg.detectedCountry);
+      setAuthUser(sess.user);
+      setPlan(sess.effectivePlan);
+      setUsed(sess.usage.used);
+      setSubscriptionRecord(sess.subscription);
 
-  useEffect(() => {
-    try {
-      localStorage.setItem(STORAGE_KEYS.history, JSON.stringify(history));
-    } catch {
-      // ignore storage write error
-    }
-  }, [history]);
+      if (sess.authenticated && sess.profile?.preferredCurrency) {
+        setCurrency(sess.profile.preferredCurrency);
+      } else if (!currencyOverrideRef.current) {
+        setCurrency(sess.detectedCurrency ?? cfg.detectedCurrency);
+      }
 
-  useEffect(() => {
-    try {
-      localStorage.setItem(STORAGE_KEYS.billingEmail, JSON.stringify(billingEmail));
-    } catch {
-      // ignore storage write error
-    }
-  }, [billingEmail]);
-
-  useEffect(() => {
-    let cancelled = false;
-
-    fetchPaystackConfig()
-      .then((cfg) => {
-        if (!cancelled) {
-          setPaystackConfig(cfg);
+      if (sess.authenticated && (sess.effectivePlan === 'pro' || sess.effectivePlan === 'business')) {
+        try {
+          const cloud = await fetchCloudHistory();
+          setHistory(
+            cloud.calculations.map((item) => ({
+              id: item.id,
+              expression: item.expression,
+              result: item.result,
+              timestamp: formatHistoryTime(item.createdAt),
+            }))
+          );
+        } catch {
+          // ignore if cloud history temporarily unavailable
         }
-      })
-      .catch(() => {
-        // Fallback silently if server config is temporarily unavailable
-      });
+      }
 
-    const params = new URLSearchParams(window.location.search);
-    const reference = params.get('reference') || params.get('trxref');
-    if (reference) {
-      verifyPaystackTransaction(reference)
-        .then((res) => {
-          if (cancelled) return;
-          setPlan(res.planId);
-          setUsed(0);
-          setSubscriptionRecord(res.subscription);
-          if (res.subscription.email) {
-            setBillingEmail(res.subscription.email);
-          }
-          setStatusNotice({
-            tone: 'success',
-            message: `Paystack payment verified. ${PLANS[res.planId].name} is now active.`,
-          });
-        })
-        .catch((err) => {
-          if (cancelled) return;
-          setStatusNotice({
-            tone: 'error',
-            message:
-              err instanceof Error
-                ? err.message
-                : 'Could not verify Paystack payment.',
-          });
-        })
-        .finally(() => {
-          window.history.replaceState({}, '', window.location.pathname);
-        });
+      return sess;
+    } catch {
+      return null;
     }
-
-    return () => {
-      cancelled = true;
-    };
   }, []);
 
-  useEffect(() => {
-    if (!paystackConfig?.configured || !isValidBillingEmail(billingEmail)) {
-      return;
+  const loadDashboard = useCallback(async () => {
+    setDashboardLoading(true);
+    try {
+      const data = await fetchDashboardData();
+      setDashboardData(data);
+      setPlan(data.effectivePlan);
+      setUsed(data.usage.used);
+      setSubscriptionRecord(data.subscription);
+      setCurrency(data.profile.preferredCurrency);
+      if (data.calculations.length > 0) {
+        setHistory(
+          data.calculations.map((item) => ({
+            id: item.id,
+            expression: item.expression,
+            result: item.result,
+            timestamp: formatHistoryTime(item.createdAt),
+          }))
+        );
+      }
+    } catch {
+      // ignore dashboard load failure if session lapsed
+    } finally {
+      setDashboardLoading(false);
     }
+  }, []);
 
+  const verifyReferenceNow = useCallback(
+    async (reference: string) => {
+      try {
+        const res = await verifyPaystackTransaction(reference);
+        setPlan(res.planId);
+        setUsed(0);
+        setSubscriptionRecord(res.subscription);
+        setStatusNotice({
+          tone: 'success',
+          message: `Paystack payment verified. ${PLANS[res.planId].name} (${res.currency}) is now active.`,
+        });
+        await syncSessionAndDashboard();
+        await loadDashboard();
+      } catch (err) {
+        setStatusNotice({
+          tone: 'error',
+          message:
+            err instanceof Error
+              ? err.message
+              : 'Could not verify Paystack payment.',
+        });
+      }
+    },
+    [loadDashboard, syncSessionAndDashboard]
+  );
+
+  // Bootstrap runtime config, Supabase Auth callback links, and Paystack redirect references
+  useEffect(() => {
     let cancelled = false;
-    fetchPaystackSubscription(billingEmail.trim())
-      .then((record) => {
-        if (cancelled || !record) return;
-        setSubscriptionRecord(record);
-        if (record.status === 'active' || record.status === 'non-renewing') {
-          setPlan(record.planId);
-        } else if (record.status === 'cancelled') {
-          setPlan('free');
-        }
-      })
-      .catch(() => {
-        // ignore background sync failure
-      });
 
+    const init = async () => {
+      const searchParams = new URLSearchParams(window.location.search);
+      const hashParams = new URLSearchParams(
+        window.location.hash.startsWith('#') ? window.location.hash.slice(1) : ''
+      );
+
+      const hashAccess = hashParams.get('access_token');
+      const hashRefresh = hashParams.get('refresh_token');
+      const hashType = hashParams.get('type');
+      const tokenHash = searchParams.get('token_hash');
+      const queryType = searchParams.get('type');
+      const authFlag = searchParams.get('auth');
+      const paystackRef =
+        searchParams.get('reference') || searchParams.get('trxref');
+
+      if (hashAccess) {
+        try {
+          const exchanged = await exchangeAuthTokens({
+            accessToken: hashAccess,
+            refreshToken: hashRefresh ?? '',
+            type: hashType === 'recovery' ? 'recovery' : 'signup',
+          });
+          if (!cancelled) {
+            if (exchanged.recovery || authFlag === 'reset') {
+              setAuthModalMode('reset');
+              setAuthModalSubtitle('Enter a new password for your Numera account.');
+              setAuthModalOpen(true);
+            } else {
+              setStatusNotice({
+                tone: 'success',
+                message: 'Email verified and signed in.',
+              });
+            }
+          }
+        } catch (err) {
+          if (!cancelled) {
+            setStatusNotice({
+              tone: 'error',
+              message:
+                err instanceof Error ? err.message : 'Unable to verify authentication link.',
+            });
+          }
+        } finally {
+          window.history.replaceState({}, '', window.location.pathname);
+        }
+      } else if (
+        tokenHash &&
+        (queryType === 'signup' || queryType === 'recovery' || queryType === 'email')
+      ) {
+        try {
+          const exchanged = await exchangeAuthTokens({
+            tokenHash,
+            type: queryType,
+          });
+          if (!cancelled) {
+            if (exchanged.recovery || authFlag === 'reset') {
+              setAuthModalMode('reset');
+              setAuthModalSubtitle('Enter a new password for your Numera account.');
+              setAuthModalOpen(true);
+            } else {
+              setStatusNotice({
+                tone: 'success',
+                message: 'Email verified and signed in.',
+              });
+            }
+          }
+        } catch (err) {
+          if (!cancelled) {
+            setStatusNotice({
+              tone: 'error',
+              message:
+                err instanceof Error ? err.message : 'Verification link is invalid or expired.',
+            });
+          }
+        } finally {
+          window.history.replaceState({}, '', window.location.pathname);
+        }
+      } else if (authFlag === 'verified') {
+        setStatusNotice({
+          tone: 'success',
+          message: 'Email verified. Sign in to access your account.',
+        });
+        setAuthModalMode('login');
+        setAuthModalOpen(true);
+        window.history.replaceState({}, '', window.location.pathname);
+      }
+
+      const sess = await syncSessionAndDashboard();
+      if (cancelled) return;
+
+      if (paystackRef) {
+        window.history.replaceState({}, '', window.location.pathname);
+        if (sess?.authenticated) {
+          await verifyReferenceNow(paystackRef);
+        } else {
+          setPendingPaystackRef(paystackRef);
+          setAuthModalMode('login');
+          setAuthModalSubtitle('Sign in to finish verifying your Paystack payment.');
+          setAuthModalOpen(true);
+        }
+      }
+    };
+
+    init();
     return () => {
       cancelled = true;
     };
-  }, [paystackConfig?.configured, billingEmail]);
+  }, [syncSessionAndDashboard, verifyReferenceNow]);
+
+  useEffect(() => {
+    if (activeTab === 'dashboard' && authUser) {
+      loadDashboard();
+    }
+  }, [activeTab, authUser, loadDashboard]);
 
   const isBlocked = isPlanLimitReached(plan, used);
   const preview =
@@ -263,6 +396,33 @@ export default function App() {
     setCheckoutError(null);
     setModalReason(reason);
     setModalOpen(true);
+  };
+
+  const openAuthModal = (mode: AuthModalMode = 'login', subtitle?: string) => {
+    setAuthModalMode(mode);
+    setAuthModalSubtitle(subtitle);
+    setAuthModalOpen(true);
+  };
+
+  const handleCurrencyChange = async (nextCurrency: SupportedCurrency) => {
+    setCurrency(nextCurrency);
+    setHasManualCurrency(true);
+    try {
+      localStorage.setItem(STORAGE_KEYS.currencyOverride, JSON.stringify(nextCurrency));
+    } catch {
+      // ignore storage write error
+    }
+
+    if (authUser) {
+      try {
+        await updatePreferredCurrency(nextCurrency);
+        if (activeTab === 'dashboard') {
+          await loadDashboard();
+        }
+      } catch {
+        // non-fatal
+      }
+    }
   };
 
   const handleExpressionChange = (value: string) => {
@@ -326,7 +486,8 @@ export default function App() {
     setJustEvaluated(false);
   };
 
-  const handleEvaluate = () => {
+  const handleEvaluate = async () => {
+    if (isEvaluating) return;
     if (isBlocked) {
       openUpgradeModal('limit_reached');
       return;
@@ -337,35 +498,52 @@ export default function App() {
       return;
     }
 
-    const res = evaluateExpression(trimmed);
-    if (!res.ok) {
-      setErrorMessage(res.error);
+    const localCheck = evaluateExpression(trimmed);
+    if (!localCheck.ok) {
+      setErrorMessage(localCheck.error);
       return;
     }
 
-    setErrorMessage(null);
-    setResultDisplay(res.formatted);
-    setJustEvaluated(true);
+    setIsEvaluating(true);
+    try {
+      const serverRes = await evaluateCalculationOnServer(trimmed);
+      setErrorMessage(null);
+      setResultDisplay(serverRes.formatted);
+      setJustEvaluated(true);
+      setPlan(serverRes.effectivePlan);
+      setUsed(serverRes.usage.used);
 
-    const timestamp = new Date().toLocaleTimeString('en-US', {
-      hour: 'numeric',
-      minute: '2-digit',
-    });
+      const newItem: HistoryItem = serverRes.savedCalculation
+        ? {
+            id: serverRes.savedCalculation.id,
+            expression: serverRes.savedCalculation.expression,
+            result: serverRes.savedCalculation.result,
+            timestamp: formatHistoryTime(serverRes.savedCalculation.createdAt),
+          }
+        : {
+            id: `${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
+            expression: trimmed,
+            result: serverRes.formatted,
+            timestamp: new Date().toLocaleTimeString('en-US', {
+              hour: 'numeric',
+              minute: '2-digit',
+            }),
+          };
 
-    const newItem: HistoryItem = {
-      id: `${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
-      expression: trimmed,
-      result: res.formatted,
-      timestamp,
-    };
+      setHistory((prev) => [newItem, ...prev]);
 
-    setHistory((prev) => [newItem, ...prev]);
-
-    const nextUsed = used + 1;
-    setUsed(nextUsed);
-
-    if (isPlanLimitReached(plan, nextUsed)) {
-      openUpgradeModal('limit_reached');
+      if (isPlanLimitReached(serverRes.effectivePlan, serverRes.usage.used)) {
+        openUpgradeModal('limit_reached');
+      }
+    } catch (err) {
+      const apiErr = err as Error & { limitReached?: boolean };
+      if (apiErr.limitReached) {
+        await syncSessionAndDashboard();
+        openUpgradeModal('limit_reached');
+      }
+      setErrorMessage(apiErr.message || 'Calculation failed.');
+    } finally {
+      setIsEvaluating(false);
     }
   };
 
@@ -376,61 +554,54 @@ export default function App() {
     setJustEvaluated(false);
   };
 
-  const handleClearHistory = () => {
+  const handleClearHistory = async () => {
     setHistory([]);
+    if (authUser && (plan === 'pro' || plan === 'business')) {
+      try {
+        await clearCloudHistory();
+      } catch {
+        // ignore clear error
+      }
+    }
   };
 
-  const handleSelectPlan = async (nextPlan: PlanId, emailFromAction: string) => {
+  const startPaystackCheckout = async (nextPlan: PaidPlanId) => {
     setCheckoutError(null);
-    const trimmedEmail = emailFromAction.trim();
-    if (trimmedEmail) {
-      setBillingEmail(trimmedEmail);
-    }
-
-    if (nextPlan === 'free') {
-      setPlan('free');
-      setUsed(0);
-      setErrorMessage(null);
+    if (!authUser) {
+      setPendingUpgradePlan(nextPlan);
       setModalOpen(false);
+      openAuthModal('login', 'Sign in or register to subscribe with Paystack.');
       return;
     }
 
-    if (paystackConfig?.configured) {
-      setSubmittingPlan(nextPlan);
-      try {
-        const callbackUrl = `${window.location.origin}${window.location.pathname}`;
-        const { authorizationUrl } = await initializePaystackCheckout({
-          planId: nextPlan,
-          email: trimmedEmail,
-          callbackUrl,
-        });
-        window.location.assign(authorizationUrl);
-        return;
-      } catch (err) {
-        setCheckoutError(
-          err instanceof Error
-            ? err.message
-            : 'Unable to start Paystack checkout.'
-        );
-      } finally {
-        setSubmittingPlan(null);
-      }
-      return;
+    setSubmittingPlan(nextPlan);
+    try {
+      const callbackUrl = `${window.location.origin}${window.location.pathname}`;
+      const { authorizationUrl } = await initializePaystackCheckout({
+        planId: nextPlan,
+        currency,
+        callbackUrl,
+      });
+      window.location.assign(authorizationUrl);
+    } catch (err) {
+      setCheckoutError(
+        err instanceof Error ? err.message : 'Unable to start Paystack checkout.'
+      );
+    } finally {
+      setSubmittingPlan(null);
     }
+  };
 
-    // Preview mode when Paystack keys are not yet connected
-    setPlan(nextPlan);
-    setUsed(0);
-    setErrorMessage(null);
-    setModalOpen(false);
+  const handleSelectPlan = (nextPlan: PlanId) => {
+    if (nextPlan === 'free') return;
+    startPaystackCheckout(nextPlan);
   };
 
   const handleManagePaystackBilling = async () => {
-    if (!isValidBillingEmail(billingEmail)) return;
     setCheckoutError(null);
     setIsManagingBilling(true);
     try {
-      const link = await requestPaystackManageLink(billingEmail.trim());
+      const link = await requestPaystackManageLink();
       window.location.assign(link);
     } catch (err) {
       setCheckoutError(
@@ -443,12 +614,58 @@ export default function App() {
     }
   };
 
+  const handleCancelSubscription = async () => {
+    const res = await cancelPaystackSubscription();
+    setSubscriptionRecord(res.subscription);
+    setPlan(res.effectivePlan);
+    setStatusNotice({
+      tone: 'success',
+      message: 'Auto-renewal has been cancelled. Your current period remains active until expiry.',
+    });
+    await loadDashboard();
+  };
+
+  const handleLogout = async () => {
+    await logoutAccount();
+    setAuthUser(null);
+    setDashboardData(null);
+    setSubscriptionRecord(null);
+    setHistory(readStoredGuestHistory());
+    await syncSessionAndDashboard();
+    setStatusNotice({
+      tone: 'success',
+      message: 'Signed out cleanly.',
+    });
+  };
+
+  const handleAuthenticated = async (user: AuthUser) => {
+    setAuthUser(user);
+    await syncSessionAndDashboard();
+    if (pendingPaystackRef) {
+      const ref = pendingPaystackRef;
+      setPendingPaystackRef(null);
+      await verifyReferenceNow(ref);
+      return;
+    }
+    if (pendingUpgradePlan) {
+      const targetPlan = pendingUpgradePlan;
+      setPendingUpgradePlan(null);
+      await startPaystackCheckout(targetPlan);
+      return;
+    }
+    if (activeTab === 'dashboard') {
+      await loadDashboard();
+    }
+  };
+
   return (
     <div className="min-h-screen w-full overflow-x-hidden flex flex-col bg-[#F6F7F9] dark:bg-slate-950 text-slate-900 dark:text-slate-100">
       <Header
         activeTab={activeTab}
         onSelectTab={setActiveTab}
         plan={plan}
+        authUser={authUser}
+        onOpenAuth={() => openAuthModal('login')}
         onOpenUpgrade={() =>
           openUpgradeModal(isBlocked ? 'limit_reached' : 'manual')
         }
@@ -484,7 +701,7 @@ export default function App() {
                   Calculator
                 </h1>
                 <p className="text-xs text-slate-600 dark:text-slate-400 tabular-nums mt-0.5">
-                  {getPlanStatusSummary(plan, used)}
+                  {getPlanStatusSummary(plan, used, currency)}
                 </p>
               </div>
               <ThemeToggle
@@ -496,6 +713,7 @@ export default function App() {
             {isBlocked && (
               <LimitBanner
                 plan={plan}
+                currency={currency}
                 onOpenUpgrade={() => openUpgradeModal('limit_reached')}
               />
             )}
@@ -524,36 +742,76 @@ export default function App() {
               />
             </div>
           </section>
-        ) : (
+        ) : activeTab === 'plans' ? (
           <PlansView
             currentPlan={plan}
-            billingEmail={billingEmail}
-            onBillingEmailChange={setBillingEmail}
-            paystackConfigured={Boolean(paystackConfig?.configured)}
+            currency={currency}
+            detectedCountry={detectedCountry}
+            authUser={authUser}
+            runtimeConfig={runtimeConfig}
             subscriptionRecord={subscriptionRecord}
             submittingPlan={submittingPlan}
             checkoutError={checkoutError}
+            onCurrencyChange={handleCurrencyChange}
             onSelectPlan={handleSelectPlan}
+            onOpenAuth={() => openAuthModal('login')}
             onManagePaystackBilling={handleManagePaystackBilling}
             isManagingBilling={isManagingBilling}
             isDark={isDark}
             onToggleTheme={() => setIsDark((prev) => !prev)}
           />
+        ) : (
+          <DashboardView
+            authUser={authUser}
+            dashboard={dashboardData}
+            isLoading={dashboardLoading}
+            currency={currency}
+            paystackConfigured={Boolean(runtimeConfig?.configured)}
+            paystackMode={runtimeConfig?.mode ?? 'unconfigured'}
+            isDark={isDark}
+            onToggleTheme={() => setIsDark((prev) => !prev)}
+            onCurrencyChange={handleCurrencyChange}
+            onOpenAuth={(mode) => openAuthModal(mode)}
+            onLogout={handleLogout}
+            onRefresh={loadDashboard}
+            onOpenPlans={() => setActiveTab('plans')}
+            onManagePaystackBilling={handleManagePaystackBilling}
+            onCancelSubscription={handleCancelSubscription}
+            isManagingBilling={isManagingBilling}
+          />
         )}
       </main>
 
-      <Footer onOpenPlans={() => setActiveTab('plans')} />
+      <Footer currency={currency} onOpenPlans={() => setActiveTab('plans')} />
 
       <UpgradeModal
         isOpen={modalOpen}
         reason={modalReason}
         currentPlan={plan}
-        billingEmail={billingEmail}
-        paystackConfigured={Boolean(paystackConfig?.configured)}
+        currency={currency}
+        authUser={authUser}
+        runtimeConfig={runtimeConfig}
         isSubmitting={submittingPlan !== null}
         checkoutError={checkoutError}
+        onCurrencyChange={handleCurrencyChange}
         onClose={() => setModalOpen(false)}
-        onConfirmPlan={handleSelectPlan}
+        onRequireAuth={(intendedPlan) => {
+          setPendingUpgradePlan(intendedPlan);
+          setModalOpen(false);
+          openAuthModal('login', 'Sign in or register to continue to Paystack checkout.');
+        }}
+        onConfirmPlan={(selected) => startPaystackCheckout(selected)}
+      />
+
+      <AuthModal
+        isOpen={authModalOpen}
+        initialMode={authModalMode}
+        subtitle={authModalSubtitle}
+        onClose={() => {
+          setPendingUpgradePlan(null);
+          setAuthModalOpen(false);
+        }}
+        onAuthenticated={handleAuthenticated}
       />
     </div>
   );

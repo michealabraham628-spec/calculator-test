@@ -1,59 +1,73 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
-  MemorySubscriptionStore,
-  SupabaseSubscriptionStore,
+  MemoryDataStore,
+  SupabaseDataStore,
   buildSupabaseAuthHeaders,
-  createSubscriptionStore,
-  isAllowedSupabaseUrl,
+  createDataStore,
 } from './storage.ts';
+import {
+  isAllowedSupabaseUrl,
+  normalizeSupabaseBaseUrl,
+} from './supabaseAuth.ts';
 
-test('validates Supabase URLs and blocks private/non-https targets', () => {
-  assert.equal(isAllowedSupabaseUrl('https://xyzproject.supabase.co'), true);
+test('normalizes Supabase URLs (stripping /rest/v1) and blocks private/non-https targets', () => {
+  assert.equal(
+    normalizeSupabaseBaseUrl('https://fmpvbrsldwjtpdpqihzk.supabase.co/rest/v1/'),
+    'https://fmpvbrsldwjtpdpqihzk.supabase.co'
+  );
+  assert.equal(isAllowedSupabaseUrl('https://xyzproject.supabase.co/rest/v1/'), true);
   assert.equal(isAllowedSupabaseUrl('http://xyzproject.supabase.co'), false);
   assert.equal(isAllowedSupabaseUrl('https://127.0.0.1:5432'), false);
   assert.equal(isAllowedSupabaseUrl('https://169.254.169.254/latest'), false);
   assert.equal(isAllowedSupabaseUrl('not-a-url'), false);
 });
 
-test('selects memory store when Supabase env vars are not configured or publishable key is used', async () => {
-  const store = createSubscriptionStore({});
+test('selects memory store when Supabase env vars are missing or publishable key is used', async () => {
+  const store = createDataStore({});
   assert.equal(store.mode, 'memory');
 
-  const publishableStore = createSubscriptionStore({
+  const publishableStore = createDataStore({
     SUPABASE_URL: 'https://demo.supabase.co',
     SUPABASE_SERVICE_ROLE_KEY: 'sb_publishable_demo_key',
   });
   assert.equal(publishableStore.mode, 'memory');
 
-  await store.upsert({
+  await store.upsertSubscription({
     email: 'User@Example.com',
+    userId: 'usr_1',
     planId: 'pro',
+    currency: 'NGN',
     status: 'active',
     subscriptionCode: 'SUB_123',
     customerCode: 'CUS_123',
+    planCode: 'PLN_pro_ngn',
     lastReference: 'ref_123456',
-    nextPaymentDate: null,
-    updatedAt: '2026-11-28T00:00:00.000Z',
+    currentPeriodStart: '2026-12-01T00:00:00.000Z',
+    currentPeriodEnd: '2027-01-01T00:00:00.000Z',
+    nextPaymentDate: '2027-01-01T00:00:00.000Z',
+    cancelledAt: null,
+    updatedAt: '2026-12-01T00:00:00.000Z',
   });
 
-  const fetched = await store.getByEmail('user@example.com');
+  const fetched = await store.getSubscriptionByEmail('user@example.com');
   assert.ok(fetched);
   assert.equal(fetched.planId, 'pro');
+  assert.equal(fetched.currency, 'NGN');
 });
 
 test('builds correct Supabase headers for sb_secret_ vs legacy service_role keys', () => {
-  const secretHeaders = buildSupabaseAuthHeaders('sb_secret_test_key');
-  assert.deepEqual(secretHeaders, { apikey: 'sb_secret_test_key' });
+  assert.deepEqual(buildSupabaseAuthHeaders('sb_secret_test_key'), {
+    apikey: 'sb_secret_test_key',
+  });
 
-  const legacyHeaders = buildSupabaseAuthHeaders('eyJhbGciOiJIUzI1NiJ9.test');
-  assert.deepEqual(legacyHeaders, {
+  assert.deepEqual(buildSupabaseAuthHeaders('eyJhbGciOiJIUzI1NiJ9.test'), {
     apikey: 'eyJhbGciOiJIUzI1NiJ9.test',
     Authorization: 'Bearer eyJhbGciOiJIUzI1NiJ9.test',
   });
 });
 
-test('selects Supabase store when valid HTTPS Supabase config is provided and maps rows accurately', async () => {
+test('selects Supabase store, normalizes base URL, and maps subscription & transaction rows', async () => {
   const requests: Array<{
     url: string;
     method: string;
@@ -81,13 +95,19 @@ test('selects Supabase store when valid HTTPS Supabase config is provided and ma
       JSON.stringify([
         {
           email: 'billing@example.com',
+          user_id: 'usr_9',
           plan_id: 'business',
+          currency: 'NGN',
           status: 'active',
           subscription_code: 'SUB_biz1',
           customer_code: 'CUS_biz1',
+          plan_code: 'PLN_biz_ngn',
           last_reference: 'ref_biz1',
+          current_period_start: null,
+          current_period_end: null,
           next_payment_date: null,
-          updated_at: '2026-11-28T00:00:00.000Z',
+          cancelled_at: null,
+          updated_at: '2026-12-01T00:00:00.000Z',
         },
       ]),
       {
@@ -97,38 +117,44 @@ test('selects Supabase store when valid HTTPS Supabase config is provided and ma
     );
   };
 
-  const store = new SupabaseSubscriptionStore({
-    supabaseUrl: 'https://demo.supabase.co',
+  const store = new SupabaseDataStore({
+    supabaseUrl: 'https://demo.supabase.co/rest/v1/',
     serviceRoleKey: 'sb_secret_test_key',
     fetchImpl: fakeFetch,
   });
 
-  const saved = await store.upsert({
+  assert.equal(store.baseUrl, 'https://demo.supabase.co');
+
+  const saved = await store.upsertSubscription({
     email: 'Billing@Example.com',
+    userId: 'usr_9',
     planId: 'business',
+    currency: 'NGN',
     status: 'active',
     subscriptionCode: 'SUB_biz1',
     customerCode: 'CUS_biz1',
+    planCode: 'PLN_biz_ngn',
     lastReference: 'ref_biz1',
+    currentPeriodStart: null,
+    currentPeriodEnd: null,
     nextPaymentDate: null,
-    updatedAt: '2026-11-28T00:00:00.000Z',
+    cancelledAt: null,
+    updatedAt: '2026-12-01T00:00:00.000Z',
   });
   assert.equal(saved.email, 'billing@example.com');
   assert.equal(saved.planId, 'business');
 
-  const loaded = await store.getByEmail('billing@example.com');
+  const loaded = await store.getSubscriptionByEmail('billing@example.com');
   assert.ok(loaded);
   assert.equal(loaded.subscriptionCode, 'SUB_biz1');
-  assert.equal(requests.length, 2);
-  assert.ok(requests[0].url.includes('/rest/v1/numera_subscriptions?on_conflict=email'));
+  assert.equal(requests[0].url, 'https://demo.supabase.co/rest/v1/numera_subscriptions?on_conflict=email');
   assert.equal(requests[0].headers.apikey, 'sb_secret_test_key');
   assert.equal(requests[0].headers.Authorization, undefined);
-  assert.ok(requests[1].url.includes('email=eq.billing%40example.com'));
 
-  const envStore = createSubscriptionStore({
-    SUPABASE_URL: 'https://demo.supabase.co',
+  const envStore = createDataStore({
+    SUPABASE_URL: 'https://demo.supabase.co/rest/v1/',
     SUPABASE_SERVICE_ROLE_KEY: 'sb_secret_test_key',
   });
   assert.equal(envStore.mode, 'supabase');
-  assert.equal(new MemorySubscriptionStore().mode, 'memory');
+  assert.equal(new MemoryDataStore().mode, 'memory');
 });

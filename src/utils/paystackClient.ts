@@ -1,123 +1,328 @@
-export type PaidPlanId = 'pro' | 'business';
+import type { PaidPlanId, PlanId, SupportedCurrency } from './plans';
 
-export interface PaystackPublicConfig {
+export interface RuntimePublicConfig {
   configured: boolean;
   mode: 'live' | 'test' | 'unconfigured';
   publicKey: string;
-  currency: string;
+  currencies: SupportedCurrency[];
+  authConfigured: boolean;
+  detectedCountry: string | null;
+  detectedCurrency: SupportedCurrency;
+  detectionSource: 'geo-header' | 'accept-language' | 'default';
   planCodesConfigured: {
-    pro: boolean;
-    business: boolean;
+    NGN: { pro: boolean; business: boolean };
+    USD: { pro: boolean; business: boolean };
   };
   plans: {
+    free: {
+      limit: number;
+      NGN: { amountMinor: number; formatted: string; hasPlanCode: boolean };
+      USD: { amountMinor: number; formatted: string; hasPlanCode: boolean };
+    };
     pro: {
-      amountMinor: number;
-      hasPlanCode: boolean;
+      limit: number;
+      NGN: { amountMinor: number; formatted: string; hasPlanCode: boolean };
+      USD: { amountMinor: number; formatted: string; hasPlanCode: boolean };
     };
     business: {
-      amountMinor: number;
-      hasPlanCode: boolean;
+      limit: null;
+      NGN: { amountMinor: number; formatted: string; hasPlanCode: boolean };
+      USD: { amountMinor: number; formatted: string; hasPlanCode: boolean };
     };
   };
+}
+
+export interface AuthUser {
+  id: string;
+  email: string;
+  emailVerified: boolean;
+  fullName: string | null;
+  createdAt: string | null;
+}
+
+export interface UserProfile {
+  id: string;
+  email: string;
+  fullName: string | null;
+  preferredCurrency: SupportedCurrency;
+  detectedCountry: string | null;
+  createdAt: string;
+  updatedAt: string;
 }
 
 export interface PaystackSubscriptionRecord {
   email: string;
-  planId: PaidPlanId;
-  status: 'active' | 'non-renewing' | 'attention' | 'cancelled';
+  userId: string | null;
+  planId: PlanId;
+  currency: SupportedCurrency;
+  status: 'active' | 'non-renewing' | 'attention' | 'cancelled' | 'expired';
   subscriptionCode: string | null;
   customerCode: string | null;
+  planCode: string | null;
   lastReference: string | null;
+  currentPeriodStart: string | null;
+  currentPeriodEnd: string | null;
   nextPaymentDate: string | null;
+  cancelledAt: string | null;
   updatedAt: string;
 }
 
-export async function fetchPaystackConfig(): Promise<PaystackPublicConfig> {
-  const res = await fetch('/api/paystack/config');
-  if (!res.ok) {
-    throw new Error('Failed to load Paystack configuration.');
+export interface UsageSummary {
+  used: number;
+  limit: number | null;
+  remaining: number | null;
+  periodKey: string;
+}
+
+export interface PaymentTransactionItem {
+  id: string;
+  reference: string;
+  userId: string | null;
+  email: string;
+  planId: PaidPlanId;
+  currency: SupportedCurrency;
+  expectedAmountMinor: number;
+  paidAmountMinor: number | null;
+  status: 'pending' | 'success' | 'failed' | 'abandoned' | 'mismatch';
+  paystackTransactionId: string | null;
+  paystackPlanCode: string | null;
+  channel: string | null;
+  failureReason: string | null;
+  paidAt: string | null;
+  verifiedAt: string | null;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface CloudCalculationItem {
+  id: string;
+  userId: string | null;
+  email: string;
+  expression: string;
+  result: string;
+  createdAt: string;
+}
+
+export interface AuthSessionResponse {
+  authenticated: boolean;
+  user: AuthUser | null;
+  profile: UserProfile | null;
+  effectivePlan: PlanId;
+  subscription: PaystackSubscriptionRecord | null;
+  usage: UsageSummary;
+  detectedCountry: string | null;
+  detectedCurrency: SupportedCurrency;
+}
+
+export interface DashboardResponse {
+  user: AuthUser;
+  profile: UserProfile;
+  effectivePlan: PlanId;
+  subscription: PaystackSubscriptionRecord | null;
+  usage: UsageSummary;
+  transactions: PaymentTransactionItem[];
+  calculations: CloudCalculationItem[];
+}
+
+async function apiRequest<T>(url: string, init: RequestInit = {}): Promise<T> {
+  const headers = new Headers(init.headers);
+  headers.set('X-Requested-With', 'Numera');
+  if (init.body && !headers.has('Content-Type')) {
+    headers.set('Content-Type', 'application/json');
   }
-  return (await res.json()) as PaystackPublicConfig;
+
+  const res = await fetch(url, {
+    ...init,
+    credentials: 'include',
+    headers,
+  });
+
+  const data = (await res.json().catch(() => ({}))) as T & {
+    error?: string;
+    needsVerification?: boolean;
+    limitReached?: boolean;
+  };
+
+  if (!res.ok) {
+    const err = new Error(data.error || `Request failed (${res.status})`) as Error & {
+      status?: number;
+      needsVerification?: boolean;
+      limitReached?: boolean;
+      payload?: unknown;
+    };
+    err.status = res.status;
+    err.needsVerification = data.needsVerification;
+    err.limitReached = data.limitReached;
+    err.payload = data;
+    throw err;
+  }
+
+  return data;
+}
+
+export async function fetchRuntimeConfig(): Promise<RuntimePublicConfig> {
+  return apiRequest<RuntimePublicConfig>('/api/config');
+}
+
+export async function fetchAuthSession(): Promise<AuthSessionResponse> {
+  return apiRequest<AuthSessionResponse>('/api/auth/session');
+}
+
+export async function registerAccount(params: {
+  email: string;
+  password: string;
+  fullName?: string;
+}): Promise<{
+  authenticated: boolean;
+  requiresEmailVerification: boolean;
+  user: AuthUser;
+  message?: string;
+}> {
+  return apiRequest('/api/auth/register', {
+    method: 'POST',
+    body: JSON.stringify(params),
+  });
+}
+
+export async function loginAccount(params: {
+  email: string;
+  password: string;
+}): Promise<{
+  authenticated: boolean;
+  user: AuthUser;
+  profile: UserProfile | null;
+  effectivePlan: PlanId;
+}> {
+  return apiRequest('/api/auth/login', {
+    method: 'POST',
+    body: JSON.stringify(params),
+  });
+}
+
+export async function resendVerificationEmail(email: string): Promise<{ message: string }> {
+  return apiRequest('/api/auth/resend-verification', {
+    method: 'POST',
+    body: JSON.stringify({ email }),
+  });
+}
+
+export async function sendForgotPasswordEmail(email: string): Promise<{ message: string }> {
+  return apiRequest('/api/auth/forgot-password', {
+    method: 'POST',
+    body: JSON.stringify({ email }),
+  });
+}
+
+export async function resetAccountPassword(password: string): Promise<{
+  updated: boolean;
+  user: AuthUser;
+  message: string;
+}> {
+  return apiRequest('/api/auth/reset-password', {
+    method: 'POST',
+    body: JSON.stringify({ password }),
+  });
+}
+
+export async function exchangeAuthTokens(params: {
+  accessToken?: string;
+  refreshToken?: string;
+  tokenHash?: string;
+  type?: 'signup' | 'recovery' | 'email';
+}): Promise<{
+  authenticated: boolean;
+  user: AuthUser;
+  recovery: boolean;
+}> {
+  return apiRequest('/api/auth/exchange', {
+    method: 'POST',
+    body: JSON.stringify(params),
+  });
+}
+
+export async function logoutAccount(): Promise<void> {
+  await apiRequest('/api/auth/logout', { method: 'POST' });
+}
+
+export async function updatePreferredCurrency(
+  currency: SupportedCurrency
+): Promise<{ profile: UserProfile }> {
+  return apiRequest('/api/account/currency', {
+    method: 'PATCH',
+    body: JSON.stringify({ currency }),
+  });
+}
+
+export async function fetchDashboardData(): Promise<DashboardResponse> {
+  return apiRequest('/api/dashboard');
+}
+
+export async function evaluateCalculationOnServer(expression: string): Promise<{
+  ok: true;
+  value: number;
+  formatted: string;
+  effectivePlan: PlanId;
+  savedCalculation?: CloudCalculationItem | null;
+  usage: UsageSummary;
+}> {
+  return apiRequest('/api/calculations/evaluate', {
+    method: 'POST',
+    body: JSON.stringify({ expression }),
+  });
+}
+
+export async function fetchCloudHistory(): Promise<{
+  calculations: CloudCalculationItem[];
+}> {
+  return apiRequest('/api/calculations/history');
+}
+
+export async function clearCloudHistory(): Promise<void> {
+  await apiRequest('/api/calculations/history', { method: 'DELETE' });
 }
 
 export async function initializePaystackCheckout(params: {
   planId: PaidPlanId;
-  email: string;
+  currency: SupportedCurrency;
   callbackUrl: string;
 }): Promise<{
   authorizationUrl: string;
   accessCode: string | null;
   reference: string | null;
+  currency: SupportedCurrency;
+  amountMinor: number;
 }> {
-  const res = await fetch('/api/paystack/initialize', {
+  return apiRequest('/api/paystack/initialize', {
     method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify(params),
   });
-  const data = (await res.json()) as {
-    authorizationUrl?: string;
-    accessCode?: string | null;
-    reference?: string | null;
-    error?: string;
-  };
-  if (!res.ok || !data.authorizationUrl) {
-    throw new Error(data.error || 'Could not start Paystack checkout.');
-  }
-  return {
-    authorizationUrl: data.authorizationUrl,
-    accessCode: data.accessCode ?? null,
-    reference: data.reference ?? null,
-  };
 }
 
 export async function verifyPaystackTransaction(reference: string): Promise<{
   verified: boolean;
+  duplicate?: boolean;
   planId: PaidPlanId;
+  currency: SupportedCurrency;
   subscription: PaystackSubscriptionRecord;
+  transaction: PaymentTransactionItem;
 }> {
-  const res = await fetch('/api/paystack/verify', {
+  return apiRequest('/api/paystack/verify', {
     method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ reference }),
   });
-  const data = (await res.json()) as {
-    verified?: boolean;
-    planId?: PaidPlanId;
-    subscription?: PaystackSubscriptionRecord;
-    error?: string;
-  };
-  if (!res.ok || !data.verified || !data.planId || !data.subscription) {
-    throw new Error(data.error || 'Could not verify Paystack payment.');
-  }
-  return {
-    verified: data.verified,
-    planId: data.planId,
-    subscription: data.subscription,
-  };
 }
 
-export async function fetchPaystackSubscription(
-  email: string
-): Promise<PaystackSubscriptionRecord | null> {
-  const res = await fetch(
-    `/api/paystack/subscription?email=${encodeURIComponent(email)}`
-  );
-  if (!res.ok) return null;
-  const data = (await res.json()) as {
-    subscription?: PaystackSubscriptionRecord | null;
-  };
-  return data.subscription ?? null;
-}
-
-export async function requestPaystackManageLink(email: string): Promise<string> {
-  const res = await fetch('/api/paystack/manage-link', {
+export async function requestPaystackManageLink(): Promise<string> {
+  const res = await apiRequest<{ link: string }>('/api/paystack/manage-link', {
     method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ email }),
   });
-  const data = (await res.json()) as { link?: string; error?: string };
-  if (!res.ok || !data.link) {
-    throw new Error(data.error || 'Could not load Paystack billing portal.');
-  }
-  return data.link;
+  return res.link;
+}
+
+export async function cancelPaystackSubscription(): Promise<{
+  cancelled: boolean;
+  subscription: PaystackSubscriptionRecord;
+  effectivePlan: PlanId;
+}> {
+  return apiRequest('/api/paystack/cancel', { method: 'POST' });
 }

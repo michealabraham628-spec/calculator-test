@@ -1,15 +1,23 @@
+export type SupportedCurrency = 'NGN' | 'USD';
 export type PlanId = 'free' | 'pro' | 'business';
+export type PaidPlanId = 'pro' | 'business';
 
 export interface PlanDefinition {
   id: PlanId;
   kicker: string;
   name: string;
-  price: number;
-  priceLabel: string;
-  description: string;
+  prices: Record<
+    SupportedCurrency,
+    {
+      major: number;
+      minor: number;
+      label: string;
+    }
+  >;
+  descriptionByCurrency: Record<SupportedCurrency, string>;
   shortDescription: string;
-  limit: number | null; // null means unlimited
-  features: string[];
+  limit: number | null;
+  features: (currency: SupportedCurrency, priceLabel: string) => string[];
 }
 
 export interface HistoryItem {
@@ -24,12 +32,17 @@ export const PLANS: Record<PlanId, PlanDefinition> = {
     id: 'free',
     kicker: 'For trying out the calculator',
     name: 'Free',
-    price: 0,
-    priceLabel: '$0',
-    description: 'Includes 5 free calculations before a monthly plan is required.',
+    prices: {
+      NGN: { major: 0, minor: 0, label: '₦0' },
+      USD: { major: 0, minor: 0, label: '$0' },
+    },
+    descriptionByCurrency: {
+      NGN: 'Includes 5 free calculations before a monthly plan is required.',
+      USD: 'Includes 5 free calculations before a monthly plan is required.',
+    },
     shortDescription: '5 free calculations included.',
     limit: 5,
-    features: [
+    features: () => [
       '5 calculations included',
       'Standard arithmetic (+, −, ×, ÷, %)',
       'Keyboard & keypad input',
@@ -39,43 +52,62 @@ export const PLANS: Record<PlanId, PlanDefinition> = {
     id: 'pro',
     kicker: 'For regular individual use',
     name: 'Pro Plan',
-    price: 1,
-    priceLabel: '$1',
-    description: 'Includes 100 calculations per month with full session history.',
-    shortDescription: '100 calculations per month and full calculation history.',
+    prices: {
+      NGN: { major: 2000, minor: 200000, label: '₦2,000' },
+      USD: { major: 2, minor: 200, label: '$2' },
+    },
+    descriptionByCurrency: {
+      NGN: 'Includes 100 calculations per month with cloud history, recall and copy.',
+      USD: 'Includes 100 calculations per month with cloud history, recall and copy.',
+    },
+    shortDescription: '100 calculations per month, cloud history, recall and copy.',
     limit: 100,
-    features: [
+    features: (_currency, priceLabel) => [
       '100 calculations per month',
-      'Full calculation history list',
+      'Saved calculation history list',
       'One-click result recall & copy',
-      'Billed $1 monthly',
+      `Billed ${priceLabel} monthly`,
     ],
   },
   business: {
     id: 'business',
     kicker: 'For heavy & team use',
     name: 'Business Plan',
-    price: 2,
-    priceLabel: '$2',
-    description: 'Unlimited calculations per month for teams and high-volume work.',
-    shortDescription: 'Unlimited calculations per month for up to 5 team seats.',
+    prices: {
+      NGN: { major: 5000, minor: 500000, label: '₦5,000' },
+      USD: { major: 5, minor: 500, label: '$5' },
+    },
+    descriptionByCurrency: {
+      NGN: 'Unlimited calculations per month for teams and high-volume work.',
+      USD: 'Unlimited calculations per month for teams and high-volume work.',
+    },
+    shortDescription: 'Unlimited calculations per month with full history.',
     limit: null,
-    features: [
+    features: (_currency, priceLabel) => [
       'Unlimited calculations per month',
-      'Full calculation history list',
-      'Up to 5 team seats included',
-      'Billed $2 monthly',
+      'Saved calculation history list',
+      'Priority Paystack billing portal',
+      `Billed ${priceLabel} monthly`,
     ],
   },
 };
 
 export const STORAGE_KEYS = {
-  plan: 'numera_simple_plan_v2',
-  used: 'numera_simple_used_v2',
-  history: 'numera_simple_history_v2',
   theme: 'numera_theme_v1',
-  billingEmail: 'numera_billing_email_v1',
+  currencyOverride: 'numera_currency_v1',
+  guestHistory: 'numera_guest_history_v1',
 } as const;
+
+export function formatMoneyFromMinor(
+  minorAmount: number,
+  currency: SupportedCurrency
+): string {
+  const symbol = currency === 'NGN' ? '₦' : '$';
+  const major = minorAmount / 100;
+  return `${symbol}${major.toLocaleString('en-US', {
+    maximumFractionDigits: Number.isInteger(major) ? 0 : 2,
+  })}`;
+}
 
 export function isValidBillingEmail(email: string): boolean {
   const trimmed = email.trim();
@@ -94,14 +126,20 @@ export function isPlanLimitReached(plan: PlanId, used: number): boolean {
   return remaining !== null && remaining <= 0;
 }
 
-export function getPlanStatusSummary(plan: PlanId, used: number): string {
+export function getPlanStatusSummary(
+  plan: PlanId,
+  used: number,
+  currency: SupportedCurrency = 'USD'
+): string {
   if (plan === 'free') {
     const remaining = getRemainingCalculations('free', used) ?? 0;
     return `Free plan · ${remaining} of 5 calculations left`;
   }
   if (plan === 'pro') {
     const remaining = getRemainingCalculations('pro', used) ?? 0;
-    return `Pro Plan ($1/month) · ${remaining} of 100 calculations left`;
+    const label = PLANS.pro.prices[currency].label;
+    return `Pro Plan (${label}/month) · ${remaining} of 100 calculations left`;
   }
-  return 'Business Plan ($2/month) · Unlimited calculations';
+  const label = PLANS.business.prices[currency].label;
+  return `Business Plan (${label}/month) · Unlimited calculations`;
 }

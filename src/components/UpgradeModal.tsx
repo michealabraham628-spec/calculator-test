@@ -1,42 +1,51 @@
 import { useEffect, useState, type FormEvent } from 'react';
 import { Check, X } from 'lucide-react';
-import { PLANS, isValidBillingEmail, type PlanId } from '../utils/plans';
+import type { AuthUser, RuntimePublicConfig } from '../utils/paystackClient';
+import {
+  PLANS,
+  type PaidPlanId,
+  type PlanId,
+  type SupportedCurrency,
+} from '../utils/plans';
+import { CurrencySwitcher } from './CurrencySwitcher';
 
 interface UpgradeModalProps {
   isOpen: boolean;
   reason: 'limit_reached' | 'manual';
   currentPlan: PlanId;
-  billingEmail: string;
-  paystackConfigured: boolean;
+  currency: SupportedCurrency;
+  authUser: AuthUser | null;
+  runtimeConfig: RuntimePublicConfig | null;
   isSubmitting: boolean;
   checkoutError: string | null;
+  onCurrencyChange: (currency: SupportedCurrency) => void;
   onClose: () => void;
-  onConfirmPlan: (plan: 'pro' | 'business', email: string) => void;
+  onRequireAuth: (plan: PaidPlanId) => void;
+  onConfirmPlan: (plan: PaidPlanId) => void;
 }
 
 export function UpgradeModal({
   isOpen,
   reason,
   currentPlan,
-  billingEmail,
-  paystackConfigured,
+  currency,
+  authUser,
+  runtimeConfig,
   isSubmitting,
   checkoutError,
+  onCurrencyChange,
   onClose,
+  onRequireAuth,
   onConfirmPlan,
 }: UpgradeModalProps) {
-  const [selectedPlan, setSelectedPlan] = useState<'pro' | 'business'>(
+  const [selectedPlan, setSelectedPlan] = useState<PaidPlanId>(
     currentPlan === 'pro' ? 'business' : 'pro'
   );
-  const [emailInput, setEmailInput] = useState<string>(billingEmail);
-  const [emailError, setEmailError] = useState<string | null>(null);
 
   useEffect(() => {
     if (!isOpen) return;
     setSelectedPlan(currentPlan === 'pro' ? 'business' : 'pro');
-    setEmailInput(billingEmail);
-    setEmailError(null);
-  }, [isOpen, currentPlan, billingEmail]);
+  }, [isOpen, currentPlan]);
 
   useEffect(() => {
     if (!isOpen) return;
@@ -52,6 +61,14 @@ export function UpgradeModal({
   if (!isOpen) return null;
 
   const isLimitReached = reason === 'limit_reached';
+  const proPrice = PLANS.pro.prices[currency].label;
+  const bizPrice = PLANS.business.prices[currency].label;
+  const paystackConfigured = Boolean(runtimeConfig?.configured);
+  const selectedPlanCodeMissing =
+    paystackConfigured &&
+    runtimeConfig &&
+    !runtimeConfig.planCodesConfigured[currency][selectedPlan];
+
   const title = isLimitReached
     ? currentPlan === 'pro'
       ? 'Monthly calculation limit reached'
@@ -61,27 +78,18 @@ export function UpgradeModal({
     ? currentPlan === 'pro'
       ? 'You have used all 100 Pro calculations for this month.'
       : 'You have used all 5 free calculations.'
-    : 'Select Pro ($1/mo) or Business ($2/mo).';
+    : `Select Pro (${proPrice}/mo) or Business (${bizPrice}/mo).`;
 
   const handleSubmit = (e: FormEvent) => {
     e.preventDefault();
-    const trimmedEmail = emailInput.trim();
-
-    if (paystackConfigured && !isValidBillingEmail(trimmedEmail)) {
-      setEmailError('Enter a valid email address for Paystack billing.');
+    if (!authUser) {
+      onRequireAuth(selectedPlan);
       return;
     }
-
-    if (trimmedEmail && !isValidBillingEmail(trimmedEmail)) {
-      setEmailError('Enter a valid email address or leave blank for preview.');
-      return;
-    }
-
-    setEmailError(null);
-    onConfirmPlan(selectedPlan, trimmedEmail);
+    onConfirmPlan(selectedPlan);
   };
 
-  const options: Array<'pro' | 'business'> = ['pro', 'business'];
+  const options: PaidPlanId[] = ['pro', 'business'];
 
   return (
     <div
@@ -114,10 +122,17 @@ export function UpgradeModal({
             disabled={isSubmitting}
             onClick={onClose}
             aria-label="Close"
-            className="text-slate-400 hover:text-slate-600 dark:hover:text-slate-200 transition-colors p-1 rounded focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-600 disabled:opacity-50"
+            className="text-slate-400 hover:text-slate-600 dark:hover:text-slate-200 p-1 rounded focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-600 disabled:opacity-50"
           >
             <X className="w-4 h-4" aria-hidden="true" />
           </button>
+        </div>
+
+        <div className="flex items-center justify-between gap-2">
+          <span className="text-xs font-medium text-slate-600 dark:text-slate-400">
+            Currency
+          </span>
+          <CurrencySwitcher currency={currency} onChange={onCurrencyChange} />
         </div>
 
         <form noValidate onSubmit={handleSubmit} className="space-y-4">
@@ -132,7 +147,7 @@ export function UpgradeModal({
                   disabled={isSubmitting}
                   onClick={() => setSelectedPlan(planId)}
                   aria-pressed={isSelected}
-                  className={`w-full text-left p-4 rounded-xl border transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-600 ${
+                  className={`w-full text-left p-4 rounded-xl border focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-600 ${
                     isSelected
                       ? 'border-blue-600 bg-blue-50/40 dark:bg-blue-950/20'
                       : 'border-slate-200 dark:border-slate-800 hover:border-slate-300 dark:hover:border-slate-700'
@@ -144,7 +159,7 @@ export function UpgradeModal({
                     </span>
                     <div className="flex items-center gap-2 shrink-0">
                       <span className="font-mono text-sm font-bold tabular-nums text-slate-900 dark:text-white">
-                        {plan.priceLabel} / mo
+                        {plan.prices[currency].label} / mo
                       </span>
                       {isSelected && (
                         <Check
@@ -162,61 +177,67 @@ export function UpgradeModal({
             })}
           </div>
 
-          <div className="space-y-1.5">
-            <label
-              htmlFor="upgrade-billing-email"
-              className="block text-xs font-medium text-slate-700 dark:text-slate-300"
-            >
-              Billing email
-            </label>
-            <input
-              id="upgrade-billing-email"
-              type="email"
-              value={emailInput}
-              onChange={(e) => {
-                setEmailInput(e.target.value);
-                if (emailError) setEmailError(null);
-              }}
-              placeholder="you@example.com"
-              disabled={isSubmitting}
-              className="w-full px-3 py-2 text-xs bg-white dark:bg-slate-950 border border-slate-200 dark:border-slate-800 rounded-lg text-slate-900 dark:text-white placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-blue-600"
-            />
-            {emailError ? (
-              <p className="text-xs text-rose-600 dark:text-rose-400">
-                {emailError}
-              </p>
-            ) : checkoutError ? (
-              <p className="text-xs text-rose-600 dark:text-rose-400">
-                {checkoutError}
-              </p>
+          <div className="rounded-lg bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 px-3 py-2.5 text-xs space-y-1">
+            {authUser ? (
+              <>
+                <p className="font-medium text-slate-900 dark:text-white">
+                  Billing account: {authUser.email}
+                </p>
+                <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                  {paystackConfigured
+                    ? runtimeConfig?.mode === 'test'
+                      ? 'Paystack Test Mode · Verified server-side before activating.'
+                      : 'Recurring monthly billing via Paystack.'
+                    : 'Paystack server keys are not configured yet.'}
+                </p>
+              </>
             ) : (
-              <p className="text-[11px] text-slate-500 dark:text-slate-400">
-                {paystackConfigured
-                  ? 'Recurring monthly billing via Paystack.'
-                  : 'Paystack checkout ready · Preview mode until server keys are connected.'}
-              </p>
+              <>
+                <p className="font-medium text-slate-900 dark:text-white">
+                  Sign in required before checkout
+                </p>
+                <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                  Create or sign in to your Numera account so your subscription and usage
+                  stay synced.
+                </p>
+              </>
             )}
           </div>
+
+          {selectedPlanCodeMissing && (
+            <p className="text-xs text-amber-700 dark:text-amber-300">
+              {currency} recurring plan code is not configured yet. Switch to{' '}
+              {currency === 'USD' ? 'NGN (₦)' : 'USD ($)'} to proceed.
+            </p>
+          )}
+
+          {checkoutError && (
+            <p role="alert" className="text-xs text-rose-600 dark:text-rose-400">
+              {checkoutError}
+            </p>
+          )}
 
           <div className="flex items-center justify-end gap-2 pt-2 border-t border-slate-100 dark:border-slate-800">
             <button
               type="button"
               disabled={isSubmitting}
               onClick={onClose}
-              className="px-3.5 py-2 text-xs font-medium text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white rounded-lg transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-600 disabled:opacity-50"
+              className="px-3.5 py-2 text-xs font-medium text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white rounded-lg focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-600 disabled:opacity-50"
             >
               Cancel
             </button>
             <button
               type="submit"
-              disabled={isSubmitting}
-              className="px-4 py-2.5 text-xs font-medium text-white bg-blue-600 hover:bg-blue-700 rounded-lg transition-colors whitespace-nowrap focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-600 disabled:opacity-60"
+              disabled={isSubmitting || Boolean(selectedPlanCodeMissing)}
+              className="px-4 py-2.5 text-xs font-medium text-white bg-blue-600 hover:bg-blue-700 rounded-lg whitespace-nowrap focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-600 disabled:opacity-60"
             >
-              {isSubmitting
-                ? 'Connecting to Paystack...'
-                : selectedPlan === 'pro'
-                  ? 'Start Pro ($1/mo)'
-                  : 'Start Business ($2/mo)'}
+              {!authUser
+                ? 'Sign In to Subscribe'
+                : isSubmitting
+                  ? 'Connecting to Paystack...'
+                  : selectedPlan === 'pro'
+                    ? `Start Pro (${proPrice}/mo)`
+                    : `Start Business (${bizPrice}/mo)`}
             </button>
           </div>
         </form>

@@ -1,19 +1,23 @@
 import { Lock } from 'lucide-react';
-import type { PlanId } from '../utils/plans';
+import { PLANS, type PlanId, type SupportedCurrency } from '../utils/plans';
 
 interface LimitBannerProps {
   plan: PlanId;
+  currency: SupportedCurrency;
   onOpenUpgrade: () => void;
 }
 
-export function LimitBanner({ plan, onOpenUpgrade }: LimitBannerProps) {
+export function LimitBanner({ plan, currency, onOpenUpgrade }: LimitBannerProps) {
   const isPro = plan === 'pro';
+  const proPrice = PLANS.pro.prices[currency].label;
+  const bizPrice = PLANS.business.prices[currency].label;
+
   const title = isPro
     ? 'Monthly limit reached (100 of 100 calculations used)'
     : 'Free limit reached (5 of 5 calculations used)';
   const subtitle = isPro
-    ? 'Upgrade to Business ($2/month) for unlimited monthly calculations.'
-    : 'Subscribe to Pro ($1/month for 100 calculations) or Business ($2/month for unlimited).';
+    ? `Upgrade to Business (${bizPrice}/month) for unlimited monthly calculations.`
+    : `Subscribe to Pro (${proPrice}/month for 100 calculations) or Business (${bizPrice}/month for unlimited).`;
 
   return (
     <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-4 sm:p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-4">

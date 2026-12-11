@@ -106,11 +106,19 @@ test('plan quotas and status summaries compute accurately', () => {
     'Free plan · 3 of 5 calculations left'
   );
   assert.equal(
-    getPlanStatusSummary('pro', 0),
-    'Pro Plan ($1/month) · 100 of 100 calculations left'
+    getPlanStatusSummary('pro', 0, 'USD'),
+    'Pro Plan ($2/month) · 100 of 100 calculations left'
   );
   assert.equal(
-    getPlanStatusSummary('business', 42),
-    'Business Plan ($2/month) · Unlimited calculations'
+    getPlanStatusSummary('pro', 0, 'NGN'),
+    'Pro Plan (₦2,000/month) · 100 of 100 calculations left'
+  );
+  assert.equal(
+    getPlanStatusSummary('business', 42, 'USD'),
+    'Business Plan ($5/month) · Unlimited calculations'
+  );
+  assert.equal(
+    getPlanStatusSummary('business', 42, 'NGN'),
+    'Business Plan (₦5,000/month) · Unlimited calculations'
   );
 });

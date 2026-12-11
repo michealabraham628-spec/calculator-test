@@ -1,0 +1,604 @@
+import crypto from 'node:crypto';
+import http from 'node:http';
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { createNumeraApp } from '../../server.ts';
+import { MemoryDataStore } from './storage.ts';
+import { SupabaseAuthClient } from './supabaseAuth.ts';
+
+function createMockTestServer(options: {
+  paystackVerifyHandler?: (reference: string) => { status: number; body: Record<string, unknown> };
+  paystackInitHandler?: (payload: Record<string, unknown>) => { status: number; body: Record<string, unknown> };
+} = {}) {
+  const usersByEmail = new Map<
+    string,
+    { id: string; email: string; password: string; confirmed: boolean; fullName: string }
+  >();
+  const tokensToEmail = new Map<string, string>();
+  let idCounter = 1;
+
+  const mockFetch: typeof fetch = async (input, init) => {
+    const url = String(input);
+    const bodyText = typeof init?.body === 'string' ? init.body : '';
+    const parsedBody = bodyText ? (JSON.parse(bodyText) as Record<string, unknown>) : {};
+
+    // Supabase Auth mocks
+    if (url.includes('/auth/v1/signup')) {
+      const email = String(parsedBody.email).toLowerCase();
+      const password = String(parsedBody.password);
+      const id = `usr_${idCounter++}`;
+      const fullName = String((parsedBody.data as Record<string, unknown>)?.full_name ?? '');
+      usersByEmail.set(email, { id, email, password, confirmed: false, fullName });
+      return new Response(
+        JSON.stringify({
+          user: { id, email, user_metadata: { full_name: fullName } },
+        }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } }
+      );
+    }
+
+    if (url.includes('/auth/v1/token?grant_type=password')) {
+      const email = String(parsedBody.email).toLowerCase();
+      const password = String(parsedBody.password);
+      const user = usersByEmail.get(email);
+      if (!user || user.password !== password) {
+        return new Response(JSON.stringify({ msg: 'Invalid login credentials' }), {
+          status: 400,
+          headers: { 'Content-Type': 'application/json' },
+        });
+      }
+      if (!user.confirmed) {
+        return new Response(
+          JSON.stringify({ msg: 'Email not confirmed', error_code: 'email_not_confirmed' }),
+          { status: 400, headers: { 'Content-Type': 'application/json' } }
+        );
+      }
+      const accessToken = `tok_${user.id}_${Date.now()}`;
+      const refreshToken = `ref_${user.id}`;
+      tokensToEmail.set(accessToken, user.email);
+      return new Response(
+        JSON.stringify({
+          access_token: accessToken,
+          refresh_token: refreshToken,
+          expires_in: 3600,
+          user: {
+            id: user.id,
+            email: user.email,
+            email_confirmed_at: '2026-12-01T00:00:00.000Z',
+            user_metadata: { full_name: user.fullName },
+          },
+        }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } }
+      );
+    }
+
+    if (url.includes('/auth/v1/recover')) {
+      return new Response(JSON.stringify({}), {
+        status: 200,
+        headers: { 'Content-Type': 'application/json' },
+      });
+    }
+
+    if (url.endsWith('/auth/v1/user') && (init?.method ?? 'GET') === 'GET') {
+      const headers = (init?.headers as Record<string, string>) ?? {};
+      const auth = headers.Authorization ?? '';
+      const token = auth.replace(/^Bearer\s+/i, '');
+      const email = tokensToEmail.get(token);
+      const user = email ? usersByEmail.get(email) : undefined;
+      if (!user) {
+        return new Response(JSON.stringify({ msg: 'Invalid JWT' }), {
+          status: 401,
+          headers: { 'Content-Type': 'application/json' },
+        });
+      }
+      return new Response(
+        JSON.stringify({
+          id: user.id,
+          email: user.email,
+          email_confirmed_at: '2026-12-01T00:00:00.000Z',
+          user_metadata: { full_name: user.fullName },
+        }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } }
+      );
+    }
+
+    if (url.endsWith('/auth/v1/user') && init?.method === 'PUT') {
+      const headers = (init?.headers as Record<string, string>) ?? {};
+      const token = (headers.Authorization ?? '').replace(/^Bearer\s+/i, '');
+      const email = tokensToEmail.get(token);
+      const user = email ? usersByEmail.get(email) : undefined;
+      if (!user) {
+        return new Response(JSON.stringify({ msg: 'Unauthorized' }), { status: 401 });
+      }
+      user.password = String(parsedBody.password);
+      return new Response(
+        JSON.stringify({
+          id: user.id,
+          email: user.email,
+          email_confirmed_at: '2026-12-01T00:00:00.000Z',
+        }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } }
+      );
+    }
+
+    if (url.includes('/auth/v1/logout')) {
+      return new Response(JSON.stringify({}), { status: 204 });
+    }
+
+    // Paystack API mocks
+    if (url.includes('api.paystack.co/transaction/initialize')) {
+      const resp = options.paystackInitHandler
+        ? options.paystackInitHandler(parsedBody)
+        : {
+            status: 200,
+            body: {
+              status: true,
+              data: {
+                authorization_url: 'https://checkout.paystack.com/test_auth_url',
+                access_code: 'ac_test_123',
+                reference: parsedBody.reference,
+              },
+            },
+          };
+      return new Response(JSON.stringify(resp.body), {
+        status: resp.status,
+        headers: { 'Content-Type': 'application/json' },
+      });
+    }
+
+    if (url.includes('api.paystack.co/transaction/verify/')) {
+      const reference = decodeURIComponent(url.split('/transaction/verify/')[1]);
+      const resp = options.paystackVerifyHandler
+        ? options.paystackVerifyHandler(reference)
+        : {
+            status: 200,
+            body: {
+              status: true,
+              data: {
+                id: 1001,
+                status: 'success',
+                amount: 200000,
+                currency: 'NGN',
+                plan: 'PLN_pro_ngn',
+                channel: 'card',
+                paid_at: '2026-12-09T12:00:00.000Z',
+                customer: { email: 'alice@example.com', customer_code: 'CUS_alice' },
+              },
+            },
+          };
+      return new Response(JSON.stringify(resp.body), {
+        status: resp.status,
+        headers: { 'Content-Type': 'application/json' },
+      });
+    }
+
+    if (url.includes('api.paystack.co/subscription?customer=')) {
+      return new Response(
+        JSON.stringify({
+          status: true,
+          data: [
+            {
+              subscription_code: 'SUB_alice123',
+              next_payment_date: '2027-01-09T12:00:00.000Z',
+              plan: { plan_code: 'PLN_pro_ngn' },
+            },
+          ],
+        }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } }
+      );
+    }
+
+    return new Response(JSON.stringify({}), { status: 404 });
+  };
+
+  const dataStore = new MemoryDataStore();
+  const authClient = new SupabaseAuthClient({
+    supabaseUrl: 'https://demo.supabase.co',
+    apiKey: 'sb_secret_mock_key',
+    fetchImpl: mockFetch,
+  });
+
+  const env = {
+    PAYSTACK_PUBLIC_KEY: 'pk_test_mock',
+    PAYSTACK_SECRET_KEY: 'sk_test_mock',
+    PAYSTACK_WEBHOOK_SECRET: 'whsec_test_mock',
+    PAYSTACK_PRO_NGN_PLAN_CODE: 'PLN_pro_ngn',
+    PAYSTACK_BUSINESS_NGN_PLAN_CODE: 'PLN_biz_ngn',
+  };
+
+  const { app } = createNumeraApp({
+    env,
+    dataStore,
+    authClient,
+    fetchImpl: mockFetch,
+  });
+
+  return { app, dataStore, usersByEmail };
+}
+
+async function startEphemeral(app: ReturnType<typeof createNumeraApp>['app']) {
+  const server = http.createServer(app);
+  await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+  const address = server.address() as { port: number };
+  return {
+    baseUrl: `http://127.0.0.1:${address.port}`,
+    close: () => new Promise<void>((resolve) => server.close(() => resolve())),
+  };
+}
+
+function extractCookies(res: Response): string {
+  const setCookies = res.headers.getSetCookie?.() ?? [];
+  return setCookies
+    .map((c) => c.split(';')[0])
+    .filter((pair) => !pair.endsWith('='))
+    .join('; ');
+}
+
+test('blocks unauthorized access to dashboard and payment endpoints', async () => {
+  const { app } = createMockTestServer();
+  const srv = await startEphemeral(app);
+  try {
+    for (const [method, path] of [
+      ['GET', '/api/dashboard'],
+      ['GET', '/api/paystack/subscription'],
+      ['POST', '/api/paystack/initialize'],
+      ['POST', '/api/paystack/verify'],
+      ['POST', '/api/paystack/manage-link'],
+      ['POST', '/api/paystack/cancel'],
+      ['GET', '/api/calculations/history'],
+    ] as const) {
+      const res = await fetch(`${srv.baseUrl}${path}`, {
+        method,
+        headers: { 'Content-Type': 'application/json' },
+        body: method === 'POST' ? JSON.stringify({}) : undefined,
+      });
+      assert.equal(res.status, 401, `${method} ${path} should return 401`);
+    }
+  } finally {
+    await srv.close();
+  }
+});
+
+test('enforces authentication, email verification, password reset, and server-side quotas & payments end-to-end', async () => {
+  let verifyMode: 'success' | 'underpaid' | 'wrong_currency' | 'failed' = 'success';
+  const { app, usersByEmail } = createMockTestServer({
+    paystackVerifyHandler: () => {
+      if (verifyMode === 'underpaid') {
+        return {
+          status: 200,
+          body: {
+            status: true,
+            data: {
+              id: 2001,
+              status: 'success',
+              amount: 10000,
+              currency: 'NGN',
+              plan: 'PLN_pro_ngn',
+              customer: { email: 'alice@example.com' },
+            },
+          },
+        };
+      }
+      if (verifyMode === 'wrong_currency') {
+        return {
+          status: 200,
+          body: {
+            status: true,
+            data: {
+              id: 2002,
+              status: 'success',
+              amount: 200000,
+              currency: 'USD',
+              plan: 'PLN_pro_ngn',
+              customer: { email: 'alice@example.com' },
+            },
+          },
+        };
+      }
+      if (verifyMode === 'failed') {
+        return {
+          status: 200,
+          body: {
+            status: true,
+            data: {
+              id: 2003,
+              status: 'failed',
+              amount: 200000,
+              currency: 'NGN',
+              customer: { email: 'alice@example.com' },
+            },
+          },
+        };
+      }
+      return {
+        status: 200,
+        body: {
+          status: true,
+          data: {
+            id: 1001,
+            status: 'success',
+            amount: 200000,
+            currency: 'NGN',
+            plan: 'PLN_pro_ngn',
+            channel: 'card',
+            paid_at: '2026-12-09T12:00:00.000Z',
+            customer: { email: 'alice@example.com', customer_code: 'CUS_alice' },
+          },
+        },
+      };
+    },
+  });
+
+  const srv = await startEphemeral(app);
+  try {
+    // 1. Register returns email verification requirement
+    const regRes = await fetch(`${srv.baseUrl}/api/auth/register`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'cf-ipcountry': 'NG' },
+      body: JSON.stringify({
+        email: 'alice@example.com',
+        password: 'Password123!',
+        fullName: 'Alice Test',
+      }),
+    });
+    assert.equal(regRes.status, 201);
+    const regJson = (await regRes.json()) as { requiresEmailVerification: boolean };
+    assert.equal(regJson.requiresEmailVerification, true);
+
+    // 2. Unverified login is rejected cleanly
+    const unverifiedLogin = await fetch(`${srv.baseUrl}/api/auth/login`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ email: 'alice@example.com', password: 'Password123!' }),
+    });
+    assert.equal(unverifiedLogin.status, 403);
+
+    // 3. Confirm user email and login
+    usersByEmail.get('alice@example.com')!.confirmed = true;
+    const loginRes = await fetch(`${srv.baseUrl}/api/auth/login`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'cf-ipcountry': 'NG' },
+      body: JSON.stringify({ email: 'alice@example.com', password: 'Password123!' }),
+    });
+    assert.equal(loginRes.status, 200);
+    const cookie = extractCookies(loginRes);
+    assert.ok(cookie.includes('numera_at='));
+
+    // 4. Forgot password & reset password
+    const forgotRes = await fetch(`${srv.baseUrl}/api/auth/forgot-password`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ email: 'alice@example.com' }),
+    });
+    assert.equal(forgotRes.status, 200);
+
+    const resetRes = await fetch(`${srv.baseUrl}/api/auth/reset-password`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Cookie: cookie,
+        'X-Requested-With': 'Numera',
+      },
+      body: JSON.stringify({ password: 'NewPassword123!' }),
+    });
+    assert.equal(resetRes.status, 200);
+
+    // 5. Enforce 5-calculation Free quota server-side & block unpaid cloud history
+    for (let i = 1; i <= 5; i += 1) {
+      const calcRes = await fetch(`${srv.baseUrl}/api/calculations/evaluate`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Cookie: cookie,
+          'X-Requested-With': 'Numera',
+        },
+        body: JSON.stringify({ expression: `${i} + 1` }),
+      });
+      assert.equal(calcRes.status, 200);
+    }
+
+    const sixthCalc = await fetch(`${srv.baseUrl}/api/calculations/evaluate`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Cookie: cookie,
+        'X-Requested-With': 'Numera',
+      },
+      body: JSON.stringify({ expression: '6 + 1' }),
+    });
+    assert.equal(sixthCalc.status, 403);
+
+    const unpaidHistory = await fetch(`${srv.baseUrl}/api/calculations/history`, {
+      headers: { Cookie: cookie },
+    });
+    assert.equal(unpaidHistory.status, 403);
+
+    // 6. Initialize NGN Pro checkout & test mismatch / failure / success / duplicate ref
+    const initUnderpaid = await fetch(`${srv.baseUrl}/api/paystack/initialize`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Cookie: cookie,
+        'X-Requested-With': 'Numera',
+      },
+      body: JSON.stringify({
+        planId: 'pro',
+        currency: 'NGN',
+        callbackUrl: `${srv.baseUrl}/`,
+      }),
+    });
+    assert.equal(initUnderpaid.status, 200);
+    const { reference: badRef } = (await initUnderpaid.json()) as { reference: string };
+
+    verifyMode = 'underpaid';
+    const badVerify = await fetch(`${srv.baseUrl}/api/paystack/verify`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Cookie: cookie,
+        'X-Requested-With': 'Numera',
+      },
+      body: JSON.stringify({ reference: badRef }),
+    });
+    assert.equal(badVerify.status, 400);
+
+    verifyMode = 'wrong_currency';
+    const wrongCurrVerify = await fetch(`${srv.baseUrl}/api/paystack/verify`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Cookie: cookie,
+        'X-Requested-With': 'Numera',
+      },
+      body: JSON.stringify({ reference: badRef }),
+    });
+    assert.equal(wrongCurrVerify.status, 400);
+
+    verifyMode = 'failed';
+    const failedVerify = await fetch(`${srv.baseUrl}/api/paystack/verify`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Cookie: cookie,
+        'X-Requested-With': 'Numera',
+      },
+      body: JSON.stringify({ reference: badRef }),
+    });
+    assert.equal(failedVerify.status, 402);
+
+    // 7. Successful Paystack verification + duplicate reference idempotency
+    const initGood = await fetch(`${srv.baseUrl}/api/paystack/initialize`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Cookie: cookie,
+        'X-Requested-With': 'Numera',
+      },
+      body: JSON.stringify({
+        planId: 'pro',
+        currency: 'NGN',
+        callbackUrl: `${srv.baseUrl}/`,
+      }),
+    });
+    const { reference: goodRef } = (await initGood.json()) as { reference: string };
+
+    verifyMode = 'success';
+    const okVerify = await fetch(`${srv.baseUrl}/api/paystack/verify`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Cookie: cookie,
+        'X-Requested-With': 'Numera',
+      },
+      body: JSON.stringify({ reference: goodRef }),
+    });
+    assert.equal(okVerify.status, 200);
+    const okData = (await okVerify.json()) as {
+      verified: boolean;
+      planId: string;
+      subscription: { subscriptionCode: string };
+    };
+    assert.equal(okData.verified, true);
+    assert.equal(okData.planId, 'pro');
+    assert.equal(okData.subscription.subscriptionCode, 'SUB_alice123');
+
+    const dupVerify = await fetch(`${srv.baseUrl}/api/paystack/verify`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Cookie: cookie,
+        'X-Requested-With': 'Numera',
+      },
+      body: JSON.stringify({ reference: goodRef }),
+    });
+    assert.equal(dupVerify.status, 200);
+    const dupData = (await dupVerify.json()) as { duplicate?: boolean };
+    assert.equal(dupData.duplicate, true);
+
+    // 8. Paid Pro user can now evaluate and access cloud calculation history & dashboard
+    const proCalc = await fetch(`${srv.baseUrl}/api/calculations/evaluate`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Cookie: cookie,
+        'X-Requested-With': 'Numera',
+      },
+      body: JSON.stringify({ expression: '12 * 12' }),
+    });
+    assert.equal(proCalc.status, 200);
+
+    const dashRes = await fetch(`${srv.baseUrl}/api/dashboard`, {
+      headers: { Cookie: cookie },
+    });
+    assert.equal(dashRes.status, 200);
+    const dashJson = (await dashRes.json()) as {
+      effectivePlan: string;
+      usage: { used: number; limit: number };
+      transactions: Array<{ status: string }>;
+      calculations: Array<{ result: string }>;
+    };
+    assert.equal(dashJson.effectivePlan, 'pro');
+    assert.equal(dashJson.usage.limit, 100);
+    assert.equal(dashJson.usage.used, 1);
+    assert.ok(dashJson.transactions.length >= 2);
+    assert.equal(dashJson.calculations[0].result, '144');
+
+    // 9. Webhook verification & duplicate webhook deduplication
+    const webhookBody = JSON.stringify({
+      event: 'charge.success',
+      data: {
+        id: 777,
+        reference: 'numera_renewal_ref_001',
+        amount: 200000,
+        currency: 'NGN',
+        plan: { plan_code: 'PLN_pro_ngn' },
+        customer: { email: 'alice@example.com' },
+      },
+    });
+    const sig = crypto
+      .createHmac('sha512', 'whsec_test_mock')
+      .update(Buffer.from(webhookBody, 'utf8'))
+      .digest('hex');
+
+    const badSigRes = await fetch(`${srv.baseUrl}/api/paystack/webhook`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'x-paystack-signature': 'invalid_sig',
+      },
+      body: webhookBody,
+    });
+    assert.equal(badSigRes.status, 401);
+
+    const firstWebhook = await fetch(`${srv.baseUrl}/api/paystack/webhook`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'x-paystack-signature': sig,
+      },
+      body: webhookBody,
+    });
+    assert.equal(firstWebhook.status, 200);
+    assert.deepEqual(await firstWebhook.json(), { received: true });
+
+    const duplicateWebhook = await fetch(`${srv.baseUrl}/api/paystack/webhook`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'x-paystack-signature': sig,
+      },
+      body: webhookBody,
+    });
+    assert.equal(duplicateWebhook.status, 200);
+    assert.deepEqual(await duplicateWebhook.json(), { received: true, duplicate: true });
+
+    // 10. Logout clears session and restores 401 protection
+    const logoutRes = await fetch(`${srv.baseUrl}/api/auth/logout`, {
+      method: 'POST',
+      headers: { Cookie: cookie, 'X-Requested-With': 'Numera' },
+    });
+    assert.equal(logoutRes.status, 200);
+  } finally {
+    await srv.close();
+  }
+});

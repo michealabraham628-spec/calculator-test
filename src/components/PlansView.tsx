@@ -1,18 +1,30 @@
-import { useRef, useState } from 'react';
 import { Check } from 'lucide-react';
-import { PLANS, isValidBillingEmail, type PlanId } from '../utils/plans';
-import type { PaystackSubscriptionRecord } from '../utils/paystackClient';
+import type {
+  AuthUser,
+  PaystackSubscriptionRecord,
+  RuntimePublicConfig,
+} from '../utils/paystackClient';
+import {
+  PLANS,
+  type PaidPlanId,
+  type PlanId,
+  type SupportedCurrency,
+} from '../utils/plans';
+import { CurrencySwitcher } from './CurrencySwitcher';
 import { ThemeToggle } from './ThemeToggle';
 
 interface PlansViewProps {
   currentPlan: PlanId;
-  billingEmail: string;
-  onBillingEmailChange: (email: string) => void;
-  paystackConfigured: boolean;
+  currency: SupportedCurrency;
+  detectedCountry: string | null;
+  authUser: AuthUser | null;
+  runtimeConfig: RuntimePublicConfig | null;
   subscriptionRecord: PaystackSubscriptionRecord | null;
-  submittingPlan: 'pro' | 'business' | null;
+  submittingPlan: PaidPlanId | null;
   checkoutError: string | null;
-  onSelectPlan: (plan: PlanId, email: string) => void;
+  onCurrencyChange: (currency: SupportedCurrency) => void;
+  onSelectPlan: (plan: PlanId) => void;
+  onOpenAuth: () => void;
   onManagePaystackBilling: () => void;
   isManagingBilling: boolean;
   isDark: boolean;
@@ -21,44 +33,30 @@ interface PlansViewProps {
 
 export function PlansView({
   currentPlan,
-  billingEmail,
-  onBillingEmailChange,
-  paystackConfigured,
+  currency,
+  detectedCountry,
+  authUser,
+  runtimeConfig,
   subscriptionRecord,
   submittingPlan,
   checkoutError,
+  onCurrencyChange,
   onSelectPlan,
+  onOpenAuth,
   onManagePaystackBilling,
   isManagingBilling,
   isDark,
   onToggleTheme,
 }: PlansViewProps) {
-  const [emailError, setEmailError] = useState<string | null>(null);
-  const emailInputRef = useRef<HTMLInputElement>(null);
   const orderedPlans: PlanId[] = ['free', 'pro', 'business'];
+  const paystackConfigured = Boolean(runtimeConfig?.configured);
+  const paystackMode = runtimeConfig?.mode ?? 'unconfigured';
+  const proPrice = PLANS.pro.prices[currency].label;
+  const bizPrice = PLANS.business.prices[currency].label;
 
-  const handlePlanClick = (planId: PlanId) => {
-    if (planId === 'free') {
-      setEmailError(null);
-      onSelectPlan('free', billingEmail.trim());
-      return;
-    }
-
-    const trimmedEmail = billingEmail.trim();
-    if (paystackConfigured && !isValidBillingEmail(trimmedEmail)) {
-      setEmailError('Enter a valid billing email to continue to Paystack.');
-      emailInputRef.current?.focus();
-      return;
-    }
-
-    if (trimmedEmail && !isValidBillingEmail(trimmedEmail)) {
-      setEmailError('Enter a valid email address or leave blank for preview.');
-      emailInputRef.current?.focus();
-      return;
-    }
-
-    setEmailError(null);
-    onSelectPlan(planId, trimmedEmail);
+  const isPlanCodeReady = (planId: PaidPlanId): boolean => {
+    if (!runtimeConfig) return false;
+    return runtimeConfig.planCodesConfigured[currency][planId];
   };
 
   return (
@@ -69,59 +67,84 @@ export function PlansView({
             Monthly Subscription Plans
           </h1>
           <p className="text-sm text-slate-600 dark:text-slate-400 max-w-xl">
-            Free includes 5 calculations, Pro ($1/month) includes 100 calculations,
-            and Business ($2/month) includes unlimited calculations.
+            Free includes 5 calculations, Pro ({proPrice}/month) includes 100
+            calculations, and Business ({bizPrice}/month) includes unlimited
+            calculations.
           </p>
         </div>
-        <ThemeToggle isDark={isDark} onToggle={onToggleTheme} />
+        <div className="flex flex-wrap items-center gap-2 shrink-0">
+          <CurrencySwitcher currency={currency} onChange={onCurrencyChange} />
+          <ThemeToggle isDark={isDark} onToggle={onToggleTheme} />
+        </div>
       </div>
 
       <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-4 sm:px-5 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
         <div className="min-w-0 space-y-0.5">
-          <label
-            htmlFor="plans-billing-email"
-            className="block text-xs font-semibold text-slate-900 dark:text-white"
-          >
-            Paystack billing email
-          </label>
-          <p className="text-xs text-slate-500 dark:text-slate-400">
-            {paystackConfigured
-              ? 'Used for Paystack monthly subscription checkout and receipts.'
-              : 'Paystack integration ready · Preview mode active until server keys are connected.'}
+          <p className="text-xs font-semibold text-slate-900 dark:text-white">
+            {authUser ? `Signed in as ${authUser.email}` : 'Sign in required for paid plans'}
           </p>
-          {(emailError || checkoutError) && (
-            <p className="text-xs text-rose-600 dark:text-rose-400 pt-0.5">
-              {emailError || checkoutError}
+          <p className="text-xs text-slate-500 dark:text-slate-400">
+            {detectedCountry === 'NG'
+              ? 'Nigeria detected · Default currency NGN (₦)'
+              : detectedCountry === 'US'
+                ? 'United States detected · Default currency USD ($)'
+                : `Billing currency: ${currency}`}
+            {paystackConfigured
+              ? paystackMode === 'test'
+                ? ' · Paystack Test Mode'
+                : ' · Paystack Live'
+              : ' · Paystack keys not yet configured on server'}
+          </p>
+          {checkoutError && (
+            <p role="alert" className="text-xs text-rose-600 dark:text-rose-400 pt-0.5">
+              {checkoutError}
             </p>
           )}
         </div>
 
-        <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-2 shrink-0">
-          <input
-            ref={emailInputRef}
-            id="plans-billing-email"
-            type="email"
-            value={billingEmail}
-            onChange={(e) => {
-              onBillingEmailChange(e.target.value);
-              if (emailError) setEmailError(null);
-            }}
-            placeholder="you@example.com"
-            className="w-full sm:w-64 px-3 py-2 text-xs bg-white dark:bg-slate-950 border border-slate-200 dark:border-slate-800 rounded-lg text-slate-900 dark:text-white placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-blue-600"
-          />
-
-          {paystackConfigured && subscriptionRecord?.subscriptionCode && (
+        <div className="flex flex-wrap items-center gap-2 shrink-0">
+          {!authUser ? (
             <button
               type="button"
-              disabled={isManagingBilling}
-              onClick={onManagePaystackBilling}
-              className="px-3.5 py-2 text-xs font-medium bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 text-slate-900 dark:text-white rounded-lg transition-colors whitespace-nowrap focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-600 disabled:opacity-60"
+              onClick={onOpenAuth}
+              className="px-3.5 py-2 text-xs font-medium bg-slate-900 dark:bg-white text-white dark:text-slate-900 hover:bg-slate-800 dark:hover:bg-slate-100 rounded-lg whitespace-nowrap focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-600"
             >
-              {isManagingBilling ? 'Opening...' : 'Manage Billing'}
+              Sign In or Register
             </button>
+          ) : (
+            paystackConfigured &&
+            subscriptionRecord?.subscriptionCode && (
+              <button
+                type="button"
+                disabled={isManagingBilling}
+                onClick={onManagePaystackBilling}
+                className="px-3.5 py-2 text-xs font-medium bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 text-slate-900 dark:text-white rounded-lg whitespace-nowrap focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-600 disabled:opacity-60"
+              >
+                {isManagingBilling ? 'Opening...' : 'Manage Billing'}
+              </button>
+            )
           )}
         </div>
       </div>
+
+      {paystackConfigured && (!isPlanCodeReady('pro') || !isPlanCodeReady('business')) && (
+        <div className="bg-white dark:bg-slate-900 border border-amber-200 dark:border-amber-900/60 rounded-xl px-4 py-3 text-xs text-amber-800 dark:text-amber-300 flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+          <span>
+            {currency} recurring Paystack plan codes are not configured yet. Switch to{' '}
+            {currency === 'USD' ? 'NGN (₦)' : 'USD ($)'} to subscribe in Test Mode, or add
+            the {currency} plan codes in environment secrets.
+          </span>
+          {currency === 'USD' && runtimeConfig?.planCodesConfigured.NGN.pro && (
+            <button
+              type="button"
+              onClick={() => onCurrencyChange('NGN')}
+              className="px-3 py-1.5 text-xs font-medium bg-amber-100 dark:bg-amber-900/50 hover:bg-amber-200 dark:hover:bg-amber-900 rounded-lg whitespace-nowrap shrink-0"
+            >
+              Switch to NGN (₦)
+            </button>
+          )}
+        </div>
+      )}
 
       <div className="grid grid-cols-1 md:grid-cols-3 gap-6 items-stretch">
         {orderedPlans.map((planId) => {
@@ -129,6 +152,9 @@ export function PlansView({
           const isActive = currentPlan === planId;
           const isFeaturedPro = planId === 'pro';
           const isSubmittingThis = submittingPlan === planId;
+          const priceLabel = plan.prices[currency].label;
+          const planMissingCode =
+            planId !== 'free' && paystackConfigured && !isPlanCodeReady(planId);
 
           const cardBorderClass = isActive
             ? isFeaturedPro
@@ -145,22 +171,36 @@ export function PlansView({
             buttonClass =
               'bg-slate-100 dark:bg-slate-800 text-slate-500 dark:text-slate-400 cursor-default';
           } else if (planId === 'pro') {
-            buttonLabel = isSubmittingThis ? 'Connecting...' : 'Subscribe ($1/mo)';
+            buttonLabel = isSubmittingThis
+              ? 'Connecting...'
+              : planMissingCode
+                ? `${currency} Plan Unavailable`
+                : `Subscribe (${priceLabel}/mo)`;
             buttonClass = 'bg-blue-600 hover:bg-blue-700 text-white';
           } else if (planId === 'business') {
-            buttonLabel = isSubmittingThis ? 'Connecting...' : 'Subscribe ($2/mo)';
+            buttonLabel = isSubmittingThis
+              ? 'Connecting...'
+              : planMissingCode
+                ? `${currency} Plan Unavailable`
+                : `Subscribe (${priceLabel}/mo)`;
             buttonClass =
               'bg-slate-900 dark:bg-white hover:bg-slate-800 dark:hover:bg-slate-100 text-white dark:text-slate-900';
           } else {
-            buttonLabel = 'Switch to Free';
+            buttonLabel = 'Current Free Tier';
             buttonClass =
-              'bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 text-slate-900 dark:text-white';
+              'bg-slate-100 dark:bg-slate-800 text-slate-500 dark:text-slate-400 cursor-default';
           }
+
+          const isButtonDisabled =
+            isActive ||
+            planId === 'free' ||
+            submittingPlan !== null ||
+            planMissingCode;
 
           return (
             <div
               key={planId}
-              className={`min-w-0 bg-white dark:bg-slate-900 rounded-xl p-5 sm:p-6 flex flex-col justify-between gap-6 border transition-colors ${cardBorderClass}`}
+              className={`min-w-0 bg-white dark:bg-slate-900 rounded-xl p-5 sm:p-6 flex flex-col justify-between gap-6 border ${cardBorderClass}`}
             >
               <div className="space-y-5">
                 <div className="space-y-1">
@@ -176,13 +216,13 @@ export function PlansView({
                     {plan.name}
                   </h2>
                   <p className="text-xs text-slate-600 dark:text-slate-400 leading-relaxed">
-                    {plan.description}
+                    {plan.descriptionByCurrency[currency]}
                   </p>
                 </div>
 
                 <div className="pt-3 border-t border-slate-100 dark:border-slate-800 flex items-baseline gap-1">
                   <span className="font-mono text-3xl font-bold tabular-nums text-slate-900 dark:text-white">
-                    {plan.priceLabel}
+                    {priceLabel}
                   </span>
                   <span className="text-xs text-slate-500 dark:text-slate-400">
                     / month
@@ -190,7 +230,7 @@ export function PlansView({
                 </div>
 
                 <ul className="space-y-2.5 text-xs text-slate-700 dark:text-slate-300">
-                  {plan.features.map((feature) => (
+                  {plan.features(currency, priceLabel).map((feature) => (
                     <li key={feature} className="flex items-start gap-2.5">
                       <Check
                         className="w-4 h-4 text-blue-600 dark:text-blue-400 shrink-0 mt-0.5"
@@ -204,9 +244,9 @@ export function PlansView({
 
               <button
                 type="button"
-                disabled={isActive || submittingPlan !== null}
-                onClick={() => handlePlanClick(planId)}
-                className={`w-full px-4 py-2.5 text-xs font-medium rounded-lg transition-colors whitespace-nowrap focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-600 disabled:opacity-60 ${buttonClass}`}
+                disabled={isButtonDisabled}
+                onClick={() => onSelectPlan(planId)}
+                className={`w-full px-4 py-2.5 text-xs font-medium rounded-lg whitespace-nowrap focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-600 disabled:opacity-60 ${buttonClass}`}
               >
                 {buttonLabel}
               </button>
