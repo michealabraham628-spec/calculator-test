@@ -1421,6 +1421,12 @@ export function createNumeraApp(deps: ServerDependencies = {}): {
     }
   });
 
+  app.all('/api/*', (req: Request, res: Response) => {
+    res.status(404).json({
+      error: `API endpoint not found: ${req.method} ${req.path}`,
+    });
+  });
+
   return { app, dataStore, authClient };
 }
 
@@ -1475,8 +1481,15 @@ async function startServer() {
   });
 }
 
-const isEntry =
-  Boolean(process.argv[1]) && path.resolve(process.argv[1]) === __filename;
-if (isEntry) {
+function isServerEntrypoint(): boolean {
+  if (!process.argv[1]) return false;
+  try {
+    return fs.realpathSync(process.argv[1]) === fs.realpathSync(__filename);
+  } catch {
+    return path.resolve(process.argv[1]) === __filename;
+  }
+}
+
+if (isServerEntrypoint()) {
   startServer();
 }

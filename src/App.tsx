@@ -212,7 +212,15 @@ export default function App() {
       }
 
       return sess;
-    } catch {
+    } catch (err) {
+      const apiErr = err as Error & { status?: number };
+      if (apiErr?.status === 404) {
+        setStatusNotice({
+          tone: 'error',
+          message:
+            'Backend API server could not be reached (404). Refresh the preview or open the active app URL.',
+        });
+      }
       return null;
     }
   }, []);
@@ -570,7 +578,10 @@ export default function App() {
     if (!authUser) {
       setPendingUpgradePlan(nextPlan);
       setModalOpen(false);
-      openAuthModal('login', 'Sign in or register to subscribe with Paystack.');
+      openAuthModal(
+        'login',
+        `Sign in or register to subscribe to ${PLANS[nextPlan].name} (${PLANS[nextPlan].prices[currency].label}/mo).`
+      );
       return;
     }
 
@@ -798,7 +809,10 @@ export default function App() {
         onRequireAuth={(intendedPlan) => {
           setPendingUpgradePlan(intendedPlan);
           setModalOpen(false);
-          openAuthModal('login', 'Sign in or register to continue to Paystack checkout.');
+          openAuthModal(
+            'login',
+            `Sign in or register to continue to ${PLANS[intendedPlan].name} (${PLANS[intendedPlan].prices[currency].label}/mo).`
+          );
         }}
         onConfirmPlan={(selected) => startPaystackCheckout(selected)}
       />

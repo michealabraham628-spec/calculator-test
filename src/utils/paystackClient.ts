@@ -144,7 +144,11 @@ async function apiRequest<T>(url: string, init: RequestInit = {}): Promise<T> {
   };
 
   if (!res.ok) {
-    const err = new Error(data.error || `Request failed (${res.status})`) as Error & {
+    const fallbackMessage =
+      res.status === 404
+        ? 'Server API endpoint unavailable (404). Please refresh the page or use the live app URL.'
+        : `Request failed (${res.status})`;
+    const err = new Error(data.error || fallbackMessage) as Error & {
       status?: number;
       needsVerification?: boolean;
       limitReached?: boolean;
