@@ -137,24 +137,34 @@ async function apiRequest<T>(url: string, init: RequestInit = {}): Promise<T> {
     headers,
   });
 
-  const data = (await res.json().catch(() => ({}))) as T & {
+  const rawText = await res.text().catch(() => '');
+  let data = {} as T & {
     error?: string;
     needsVerification?: boolean;
     limitReached?: boolean;
   };
+  if (rawText) {
+    try {
+      data = JSON.parse(rawText) as typeof data;
+    } catch {
+      // non-JSON error body (e.g. HTML 404/502)
+    }
+  }
 
   if (!res.ok) {
     const fallbackMessage =
       res.status === 404
-        ? 'Server API endpoint unavailable (404). Please refresh the page or use the live app URL.'
+        ? `Backend API endpoint returned 404 (${url}).`
         : `Request failed (${res.status})`;
     const err = new Error(data.error || fallbackMessage) as Error & {
       status?: number;
+      requestUrl?: string;
       needsVerification?: boolean;
       limitReached?: boolean;
       payload?: unknown;
     };
     err.status = res.status;
+    err.requestUrl = url;
     err.needsVerification = data.needsVerification;
     err.limitReached = data.limitReached;
     err.payload = data;

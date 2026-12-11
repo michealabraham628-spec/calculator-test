@@ -176,7 +176,7 @@ export default function App() {
     }
   }, [history, authUser]);
 
-  const syncSessionAndDashboard = useCallback(async () => {
+  const syncSessionAndDashboard = useCallback(async (attempt = 0) => {
     try {
       const [cfg, sess] = await Promise.all([
         fetchRuntimeConfig(),
@@ -211,14 +211,28 @@ export default function App() {
         }
       }
 
+      setStatusNotice((prev) =>
+        prev?.tone === 'error' && prev.message.includes('404') ? null : prev
+      );
+
       return sess;
     } catch (err) {
-      const apiErr = err as Error & { status?: number };
+      const apiErr = err as Error & { status?: number; requestUrl?: string };
+      if (
+        attempt < 2 &&
+        (apiErr?.status === 404 ||
+          apiErr?.status === 502 ||
+          apiErr?.status === 503 ||
+          apiErr?.status === undefined)
+      ) {
+        await new Promise((resolve) => setTimeout(resolve, 1200));
+        return syncSessionAndDashboard(attempt + 1);
+      }
       if (apiErr?.status === 404) {
+        const endpoint = apiErr.requestUrl || '/api/config';
         setStatusNotice({
           tone: 'error',
-          message:
-            'Backend API server could not be reached (404). Refresh the preview or open the active app URL.',
+          message: `Backend API server could not be reached (${window.location.host}${endpoint} returned 404). Make sure you are viewing the live Development App preview rather than a static build.`,
         });
       }
       return null;
@@ -693,14 +707,25 @@ export default function App() {
             }`}
           >
             <span>{statusNotice.message}</span>
-            <button
-              type="button"
-              onClick={() => setStatusNotice(null)}
-              aria-label="Dismiss notification"
-              className="text-slate-400 hover:text-slate-600 dark:hover:text-slate-200 p-0.5 rounded"
-            >
-              <X className="w-3.5 h-3.5" aria-hidden="true" />
-            </button>
+            <div className="flex items-center gap-2 shrink-0">
+              {statusNotice.tone === 'error' && statusNotice.message.includes('404') && (
+                <button
+                  type="button"
+                  onClick={() => syncSessionAndDashboard(0)}
+                  className="px-2.5 py-1 text-[11px] font-medium rounded-md border border-rose-200 dark:border-rose-800 hover:bg-rose-50 dark:hover:bg-rose-950/40"
+                >
+                  Retry
+                </button>
+              )}
+              <button
+                type="button"
+                onClick={() => setStatusNotice(null)}
+                aria-label="Dismiss notification"
+                className="text-slate-400 hover:text-slate-600 dark:hover:text-slate-200 p-0.5 rounded"
+              >
+                <X className="w-3.5 h-3.5" aria-hidden="true" />
+              </button>
+            </div>
           </div>
         )}
 
