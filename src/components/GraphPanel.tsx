@@ -199,7 +199,7 @@ export function GraphPanel({
     <section
       aria-label="Live expression graph"
       data-testid="graph-panel"
-      className="min-w-0 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-4 sm:p-5 space-y-3.5"
+      className="min-w-0 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-3.5 sm:p-4 space-y-2.5"
     >
       <div className="flex items-center justify-between gap-2">
         <div className="min-w-0">
@@ -339,7 +339,7 @@ export function GraphPanel({
           onPointerLeave={() => {
             if (!isDragging) setHoverPoint(null);
           }}
-          className={`block w-full h-[240px] sm:h-[260px] touch-none select-none ${
+          className={`block w-full h-[190px] sm:h-[205px] touch-none select-none ${
             isDragging ? 'cursor-grabbing' : 'cursor-crosshair'
           }`}
         >

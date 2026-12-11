@@ -19,6 +19,7 @@ import {
   appendPercent,
   appendScientificConstant,
   appendScientificFunction,
+  autoCloseParentheses,
   backspaceExpression,
   evaluateExpression,
   expressionUsesVariableX,
@@ -642,19 +643,26 @@ export default function App() {
       return;
     }
 
-    const localCheck = evaluateExpression(trimmed, {
+    const exprToEval = autoCloseParentheses(trimmed);
+
+    const localCheck = evaluateExpression(exprToEval, {
       allowScientific: canUseScientific,
       angleUnit,
     });
     if (!localCheck.ok) {
-      setErrorMessage(localCheck.error);
+      setErrorMessage(
+        localCheck.error === 'Incomplete expression' && /[(\s]$/.test(trimmed)
+          ? 'Enter a number to complete the calculation'
+          : localCheck.error
+      );
       return;
     }
 
     setIsEvaluating(true);
     try {
-      const serverRes = await evaluateCalculationOnServer(trimmed, angleUnit);
+      const serverRes = await evaluateCalculationOnServer(exprToEval, angleUnit);
       setErrorMessage(null);
+      setExpression(exprToEval);
       setResultDisplay(serverRes.formatted);
       setJustEvaluated(true);
       setPlan(serverRes.effectivePlan);
@@ -669,7 +677,7 @@ export default function App() {
           }
         : {
             id: `${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
-            expression: trimmed,
+            expression: exprToEval,
             result: serverRes.formatted,
             timestamp: new Date().toLocaleTimeString('en-US', {
               hour: 'numeric',
@@ -827,7 +835,7 @@ export default function App() {
         }
       />
 
-      <main className="flex-1 w-full max-w-[1160px] mx-auto px-4 sm:px-8 py-6 sm:py-8">
+      <main className="flex-1 w-full max-w-[1160px] mx-auto px-3 sm:px-8 py-3 sm:py-5">
         {statusNotice && (
           <div
             role="status"
@@ -861,7 +869,7 @@ export default function App() {
         )}
 
         {activeTab === 'calculator' ? (
-          <section className="space-y-5 min-w-0">
+          <section className="space-y-3 sm:space-y-4 min-w-0">
             <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
               <div className="min-w-0">
                 <h1 className="text-xl font-bold tracking-tight text-slate-900 dark:text-white">

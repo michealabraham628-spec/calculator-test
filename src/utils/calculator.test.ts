@@ -8,6 +8,7 @@ import {
   appendPercent,
   appendScientificConstant,
   appendScientificFunction,
+  autoCloseParentheses,
   backspaceExpression,
   evaluateExpression,
   toggleSign,
@@ -189,6 +190,13 @@ test('validates scientific domain errors and enforces paid-plan gating', () => {
   }
 
   assert.equal(tryEvaluatePreview('sin(30)'), '= 0.5');
+  assert.equal(tryEvaluatePreview('sin(30'), '= 0.5');
+  assert.equal(autoCloseParentheses('sin(30'), 'sin(30)');
+  assert.equal(autoCloseParentheses('2 * (3 + 4'), '2 * (3 + 4)');
+  assert.equal(autoCloseParentheses('sin('), 'sin(');
+  const autoEval = evaluateExpression('sin(30', { autoCloseParens: true, angleUnit: 'deg' });
+  assert.equal(autoEval.ok, true);
+  if (autoEval.ok) assert.equal(autoEval.value, 0.5);
 });
 
 test('scientific keypad helpers format expressions cleanly', () => {

@@ -45,7 +45,7 @@ export function Header({
 
   return (
     <header className="bg-white dark:bg-slate-900 border-b border-slate-200 dark:border-slate-800 w-full">
-      <div className="max-w-[1160px] mx-auto px-4 sm:px-8 h-16 flex items-center justify-between gap-3 sm:gap-8">
+      <div className="max-w-[1160px] mx-auto px-4 sm:px-8 h-14 flex items-center justify-between gap-3 sm:gap-8">
         <button
           type="button"
           onClick={() => onSelectTab('calculator')}
@@ -69,7 +69,7 @@ export function Header({
             {activeTab === 'calculator' && (
               <span
                 aria-hidden="true"
-                className="absolute inset-x-0 -bottom-[20px] sm:-bottom-[19px] h-0.5 bg-blue-600"
+                className="absolute inset-x-0 -bottom-[16px] sm:-bottom-[15px] h-0.5 bg-blue-600"
               />
             )}
           </button>
@@ -88,7 +88,7 @@ export function Header({
             {activeTab === 'plans' && (
               <span
                 aria-hidden="true"
-                className="absolute inset-x-0 -bottom-[20px] sm:-bottom-[19px] h-0.5 bg-blue-600"
+                className="absolute inset-x-0 -bottom-[16px] sm:-bottom-[15px] h-0.5 bg-blue-600"
               />
             )}
           </button>
@@ -107,7 +107,7 @@ export function Header({
             {activeTab === 'dashboard' && (
               <span
                 aria-hidden="true"
-                className="absolute inset-x-0 -bottom-[20px] sm:-bottom-[19px] h-0.5 bg-blue-600"
+                className="absolute inset-x-0 -bottom-[16px] sm:-bottom-[15px] h-0.5 bg-blue-600"
               />
             )}
           </button>

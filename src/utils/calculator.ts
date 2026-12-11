@@ -5,6 +5,7 @@ export interface EvaluateOptions {
   angleUnit?: AngleUnit;
   variables?: Record<string, number>;
   allowImplicitMultiplication?: boolean;
+  autoCloseParens?: boolean;
 }
 
 export type EvalResult =
@@ -176,6 +177,22 @@ export function formatNumber(value: number): string {
   });
 }
 
+export function autoCloseParentheses(rawInput: string): string {
+  const trimmed = rawInput.trimEnd();
+  if (!trimmed) return rawInput;
+  // Don't auto-close if expression still ends with an open paren or binary operator
+  if (/[+\-*/^(]$/.test(trimmed)) {
+    return rawInput;
+  }
+  let balance = 0;
+  for (const ch of trimmed) {
+    if (ch === '(') balance += 1;
+    else if (ch === ')') balance = Math.max(0, balance - 1);
+  }
+  if (balance <= 0) return rawInput;
+  return `${trimmed}${')'.repeat(balance)}`;
+}
+
 export function evaluateExpression(
   rawInput: string,
   options: EvaluateOptions = {}
@@ -187,7 +204,10 @@ export function evaluateExpression(
     ? new Set(Object.keys(variables).map((k) => k.toLowerCase()))
     : undefined;
 
-  const normalized = normalizeExpression(rawInput);
+  const preparedInput = options.autoCloseParens
+    ? autoCloseParentheses(rawInput)
+    : rawInput;
+  const normalized = normalizeExpression(preparedInput);
   if (!normalized) {
     return { ok: true, value: 0, formatted: '0' };
   }
@@ -426,7 +446,10 @@ export function tryEvaluatePreview(
     return null;
   }
 
-  const res = evaluateExpression(rawInput, options);
+  const res = evaluateExpression(rawInput, {
+    ...options,
+    autoCloseParens: options.autoCloseParens ?? true,
+  });
   if (!res.ok) {
     // Surface semantic / unknown variable errors immediately, suppress incomplete paren errors
     if (

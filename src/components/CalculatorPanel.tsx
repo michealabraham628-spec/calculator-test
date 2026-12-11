@@ -1,5 +1,5 @@
 import { useState, type FormEvent } from 'react';
-import { Check, Copy, Lock } from 'lucide-react';
+import { Check, Copy, HelpCircle, Lock } from 'lucide-react';
 import type { AngleUnit } from '../utils/calculator';
 
 interface CalculatorPanelProps {
@@ -34,6 +34,7 @@ interface KeyConfig {
   label: string;
   variant: KeyVariant;
   ariaLabel?: string;
+  title?: string;
   onPress: () => void;
 }
 
@@ -76,6 +77,7 @@ export function CalculatorPanel({
   onEvaluate,
 }: CalculatorPanelProps) {
   const [copied, setCopied] = useState(false);
+  const [showGuide, setShowGuide] = useState(false);
   const showScientificPad = canUseScientific && isScientific;
 
   const handleCopy = async () => {
@@ -103,78 +105,96 @@ export function CalculatorPanel({
       label: 'sin',
       variant: 'scientific',
       ariaLabel: 'Sine (sin)',
+      title: 'Sine — e.g. sin(30) = 0.5',
       onPress: () => onScientificFunction('sin'),
     },
     {
       label: 'cos',
       variant: 'scientific',
       ariaLabel: 'Cosine (cos)',
+      title: 'Cosine — e.g. cos(60) = 0.5',
       onPress: () => onScientificFunction('cos'),
     },
     {
       label: 'tan',
       variant: 'scientific',
       ariaLabel: 'Tangent (tan)',
+      title: 'Tangent — e.g. tan(45) = 1',
       onPress: () => onScientificFunction('tan'),
-    },
-    {
-      label: '√',
-      variant: 'scientific',
-      ariaLabel: 'Square root',
-      onPress: () => onScientificFunction('sqrt'),
     },
     {
       label: 'log',
       variant: 'scientific',
       ariaLabel: 'Logarithm base 10 (log)',
+      title: 'Logarithm base 10 — e.g. log(100) = 2',
       onPress: () => onScientificFunction('log'),
     },
     {
       label: 'ln',
       variant: 'scientific',
       ariaLabel: 'Natural logarithm (ln)',
+      title: 'Natural log base e — e.g. ln(e) = 1',
       onPress: () => onScientificFunction('ln'),
     },
     {
-      label: 'xʸ',
+      label: '√',
       variant: 'scientific',
-      ariaLabel: 'Power exponent (^)',
-      onPress: () => onExponent('^'),
-    },
-    {
-      label: 'x²',
-      variant: 'scientific',
-      ariaLabel: 'Square (^2)',
-      onPress: () => onExponent('^2'),
+      ariaLabel: 'Square root',
+      title: 'Square root — e.g. √(16) = 4',
+      onPress: () => onScientificFunction('sqrt'),
     },
     {
       label: '(',
       variant: 'scientific',
       ariaLabel: 'Left parenthesis',
+      title: 'Open bracket (',
       onPress: () => onParenthesis('('),
     },
     {
       label: ')',
       variant: 'scientific',
       ariaLabel: 'Right parenthesis',
+      title: 'Close bracket )',
       onPress: () => onParenthesis(')'),
+    },
+    {
+      label: 'xʸ',
+      variant: 'scientific',
+      ariaLabel: 'Power exponent (^)',
+      title: 'Power — tap 2, xʸ, 3, = for 8',
+      onPress: () => onExponent('^'),
+    },
+    {
+      label: 'x²',
+      variant: 'scientific',
+      ariaLabel: 'Square (^2)',
+      title: 'Square — tap 5, x², = for 25',
+      onPress: () => onExponent('^2'),
     },
     {
       label: 'π',
       variant: 'scientific',
       ariaLabel: 'Pi constant',
+      title: 'Pi (3.14159...)',
       onPress: () => onScientificConstant('π'),
     },
     {
       label: 'e',
       variant: 'scientific',
       ariaLabel: "Euler's number (e)",
+      title: "Euler's number e (2.71828...)",
       onPress: () => onScientificConstant('e'),
     },
   ];
 
   const keys: KeyConfig[] = [
-    { label: 'C', variant: 'utility', onPress: onClear },
+    {
+      label: 'Clear',
+      variant: 'utility',
+      ariaLabel: 'Clear all',
+      title: 'Clear expression and result',
+      onPress: onClear,
+    },
     { label: '⌫', variant: 'utility', ariaLabel: 'Backspace', onPress: onBackspace },
     { label: '%', variant: 'utility', onPress: onPercent },
     { label: '÷', variant: 'operator', onPress: () => onOperator('÷') },
@@ -206,10 +226,10 @@ export function CalculatorPanel({
     preview !== null && !preview.startsWith('= ') && !isPreviewGraphHint;
 
   return (
-    <div className="lg:col-span-7 min-w-0 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-4 sm:p-6 space-y-4">
-      <div className="bg-slate-900 dark:bg-slate-950 border border-slate-800 rounded-xl p-5 space-y-3">
+    <div className="lg:col-span-7 min-w-0 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-3 sm:p-4 space-y-2.5 sm:space-y-3">
+      <div className="bg-slate-900 dark:bg-slate-950 border border-slate-800 rounded-xl p-3.5 sm:p-4 space-y-2">
         <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-slate-400">
-          <div className="flex items-center gap-2 min-w-0">
+          <div className="flex items-center gap-1.5 sm:gap-2 min-w-0">
             <div
               role="group"
               aria-label="Calculator mode"
@@ -218,7 +238,10 @@ export function CalculatorPanel({
               <button
                 type="button"
                 aria-pressed={!showScientificPad}
-                onClick={() => onToggleScientific(false)}
+                onClick={() => {
+                  setShowGuide(false);
+                  onToggleScientific(false);
+                }}
                 className={`px-2.5 py-1 rounded-md text-xs font-medium transition-colors whitespace-nowrap shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500 ${
                   !showScientificPad
                     ? 'bg-slate-700 text-white'
@@ -251,14 +274,35 @@ export function CalculatorPanel({
             </div>
 
             {showScientificPad && (
-              <button
-                type="button"
-                onClick={onToggleAngleUnit}
-                aria-label={`Angle unit ${angleUnit === 'deg' ? 'Degrees' : 'Radians'}`}
-                className="px-2 py-1 rounded-md text-[11px] font-mono font-medium uppercase bg-slate-800/80 border border-slate-700 text-slate-200 hover:bg-slate-700 transition-colors whitespace-nowrap shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500"
-              >
-                {angleUnit === 'deg' ? 'DEG' : 'RAD'}
-              </button>
+              <>
+                <button
+                  type="button"
+                  onClick={onToggleAngleUnit}
+                  aria-label={`Angle unit ${angleUnit === 'deg' ? 'Degrees' : 'Radians'}`}
+                  title={
+                    angleUnit === 'deg'
+                      ? 'Degrees mode (e.g. sin(30) = 0.5). Click for Radians.'
+                      : 'Radians mode (e.g. sin(π/2) = 1). Click for Degrees.'
+                  }
+                  className="px-2 py-1 rounded-md text-[11px] font-mono font-medium uppercase bg-slate-800/80 border border-slate-700 text-slate-200 hover:bg-slate-700 transition-colors whitespace-nowrap shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500"
+                >
+                  {angleUnit === 'deg' ? 'DEG' : 'RAD'}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setShowGuide((prev) => !prev)}
+                  aria-expanded={showGuide}
+                  aria-label="Scientific calculator guide"
+                  className={`inline-flex items-center gap-1 px-2 py-1 rounded-md text-[11px] font-medium border transition-colors whitespace-nowrap shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500 ${
+                    showGuide
+                      ? 'bg-slate-700 border-slate-600 text-white'
+                      : 'bg-slate-800/80 border-slate-700 text-slate-300 hover:bg-slate-700'
+                  }`}
+                >
+                  <HelpCircle className="w-3 h-3" aria-hidden="true" />
+                  <span>Guide</span>
+                </button>
+              </>
             )}
           </div>
 
@@ -281,7 +325,7 @@ export function CalculatorPanel({
           </button>
         </div>
 
-        <form onSubmit={handleSubmit} className="border-b border-slate-800 pb-2.5">
+        <form onSubmit={handleSubmit} className="border-b border-slate-800 pb-1.5">
           <label htmlFor="expression-input" className="sr-only">
             Expression
           </label>
@@ -301,17 +345,17 @@ export function CalculatorPanel({
               isBlocked
                 ? 'Upgrade plan to continue...'
                 : showScientificPad
-                  ? 'e.g. sin(30) + 2^3'
+                  ? 'Try: sin(30) or 2^3'
                   : 'Type or tap numbers...'
             }
             readOnly={isBlocked}
             autoComplete="off"
             spellCheck={false}
-            className="w-full bg-transparent text-right font-mono text-lg text-slate-300 placeholder:text-slate-600 focus:outline-none tabular-nums"
+            className="w-full bg-transparent text-right font-mono text-base sm:text-lg text-slate-300 placeholder:text-slate-600 focus:outline-none tabular-nums"
           />
         </form>
 
-        <div className="flex items-baseline justify-between gap-3 pt-1 min-h-[40px]">
+        <div className="flex items-baseline justify-between gap-3 pt-0.5 min-h-[34px]">
           <div className="text-xs font-mono tabular-nums truncate">
             {errorMessage ? (
               <span className="text-rose-400">{errorMessage}</span>
@@ -333,17 +377,37 @@ export function CalculatorPanel({
           </div>
           <div
             data-testid="calculator-result"
-            className="font-mono text-3xl sm:text-4xl font-bold text-white tabular-nums tracking-tight truncate"
+            className="font-mono text-2xl sm:text-3xl font-bold text-white tabular-nums tracking-tight truncate"
           >
             {resultDisplay}
           </div>
         </div>
       </div>
 
+      {showScientificPad && showGuide && (
+        <div
+          data-testid="scientific-guide"
+          className="rounded-lg border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-800/50 px-3 py-2.5 text-xs text-slate-600 dark:text-slate-300 space-y-1"
+        >
+          <p>
+            <span className="font-semibold text-slate-900 dark:text-white">Trig &amp; Logs:</span>{' '}
+            Tap <span className="font-mono">sin</span>, type <span className="font-mono">30</span>, then tap <span className="font-mono">=</span> (brackets close automatically).
+          </p>
+          <p>
+            <span className="font-semibold text-slate-900 dark:text-white">Powers &amp; Roots:</span>{' '}
+            Tap <span className="font-mono">2 → xʸ → 3 → =</span> for <span className="font-mono">8</span>, or <span className="font-mono">√ → 16 → =</span> for <span className="font-mono">4</span>.
+          </p>
+          <p>
+            <span className="font-semibold text-slate-900 dark:text-white">Mode &amp; Reset:</span>{' '}
+            Use <span className="font-mono">DEG</span> for degrees, <span className="font-mono">RAD</span> for radians, and <span className="font-mono">Clear</span> to start fresh.
+          </p>
+        </div>
+      )}
+
       {showScientificPad && (
         <div
           data-testid="scientific-keypad"
-          className="grid grid-cols-4 gap-2 sm:gap-2.5 pb-1 border-b border-slate-100 dark:border-slate-800"
+          className="grid grid-cols-6 gap-1.5 sm:gap-2 pb-1.5 border-b border-slate-100 dark:border-slate-800"
         >
           {scientificKeys.map((key) => (
             <button
@@ -351,7 +415,8 @@ export function CalculatorPanel({
               type="button"
               onClick={key.onPress}
               aria-label={key.ariaLabel}
-              className={`h-10 sm:h-11 w-full min-w-0 rounded-xl border font-mono text-sm sm:text-base tabular-nums active:scale-[0.98] transition-transform focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-600 ${KEY_VARIANT_CLASSES[key.variant]}`}
+              title={key.title}
+              className={`h-9 sm:h-10 w-full min-w-0 rounded-lg sm:rounded-xl border font-mono text-xs sm:text-sm tabular-nums active:scale-[0.98] transition-transform focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-600 whitespace-nowrap ${KEY_VARIANT_CLASSES[key.variant]}`}
             >
               {key.label}
             </button>
@@ -359,14 +424,19 @@ export function CalculatorPanel({
         </div>
       )}
 
-      <div className="grid grid-cols-4 gap-2.5 sm:gap-3">
+      <div className="grid grid-cols-4 gap-1.5 sm:gap-2">
         {keys.map((key) => (
           <button
             key={key.label}
             type="button"
             onClick={key.onPress}
             aria-label={key.ariaLabel}
-            className={`h-12 sm:h-14 w-full min-w-0 rounded-xl border font-mono text-base sm:text-lg tabular-nums active:scale-[0.98] transition-transform focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-600 ${KEY_VARIANT_CLASSES[key.variant]}`}
+            title={key.title}
+            className={`h-10 sm:h-11 w-full min-w-0 rounded-lg sm:rounded-xl border font-mono tabular-nums active:scale-[0.98] transition-transform focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-600 whitespace-nowrap ${
+              key.label === 'Clear'
+                ? 'text-xs sm:text-sm font-semibold'
+                : 'text-sm sm:text-base'
+            } ${KEY_VARIANT_CLASSES[key.variant]}`}
           >
             {key.label}
           </button>
