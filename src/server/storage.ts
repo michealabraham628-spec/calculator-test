@@ -1,3 +1,4 @@
+import type { SmartWorkspaceData } from '../utils/financialTools.ts';
 import type { PaidPlanId, PlanId, SupportedCurrency } from './currency.ts';
 import type { PaystackSubscriptionRecord, SubscriptionStatus } from './paystack.ts';
 import {
@@ -68,6 +69,13 @@ export interface CalculationRecord {
   createdAt: string;
 }
 
+export interface BusinessWorkspaceRecord {
+  userId: string;
+  email: string;
+  workspace: SmartWorkspaceData;
+  updatedAt: string;
+}
+
 export interface DataStore {
   readonly mode: 'supabase' | 'memory';
 
@@ -129,6 +137,13 @@ export interface DataStore {
     entry: Omit<CalculationRecord, 'id' | 'createdAt'>
   ): Promise<CalculationRecord>;
   clearCalculations(userId: string, email: string): Promise<void>;
+
+  // Business Smart Workspaces
+  getBusinessWorkspace(userId: string): Promise<BusinessWorkspaceRecord | null>;
+  upsertBusinessWorkspace(
+    record: BusinessWorkspaceRecord
+  ): Promise<BusinessWorkspaceRecord>;
+  deleteBusinessWorkspace(userId: string): Promise<void>;
 }
 
 export function getCurrentPeriodKey(now: Date = new Date()): string {
@@ -165,6 +180,7 @@ export class MemoryDataStore implements DataStore {
   private readonly webhookEvents = new Map<string, WebhookEventRecord>();
   private readonly usageByKey = new Map<string, number>();
   private readonly calculations: CalculationRecord[] = [];
+  private readonly workspacesByUser = new Map<string, BusinessWorkspaceRecord>();
   private txCounter = 0;
 
   async getProfileById(userId: string): Promise<UserProfileRecord | null> {
@@ -297,7 +313,7 @@ export class MemoryDataStore implements DataStore {
   async listCalculations(
     userId: string,
     email: string,
-    limit = 50
+    limit = 500
   ): Promise<CalculationRecord[]> {
     const cleanEmail = email.trim().toLowerCase();
     return this.calculations
@@ -326,6 +342,27 @@ export class MemoryDataStore implements DataStore {
         this.calculations.splice(i, 1);
       }
     }
+  }
+
+  async getBusinessWorkspace(
+    userId: string
+  ): Promise<BusinessWorkspaceRecord | null> {
+    return this.workspacesByUser.get(userId) ?? null;
+  }
+
+  async upsertBusinessWorkspace(
+    record: BusinessWorkspaceRecord
+  ): Promise<BusinessWorkspaceRecord> {
+    const normalized: BusinessWorkspaceRecord = {
+      ...record,
+      email: record.email.trim().toLowerCase(),
+    };
+    this.workspacesByUser.set(normalized.userId, normalized);
+    return normalized;
+  }
+
+  async deleteBusinessWorkspace(userId: string): Promise<void> {
+    this.workspacesByUser.delete(userId);
   }
 }
 
@@ -390,6 +427,14 @@ interface SupabaseCalculationRow {
   expression: string;
   result: string;
   created_at: string;
+}
+
+interface SupabaseWorkspaceRow {
+  user_id: string;
+  email: string;
+  business_name: string;
+  workspace_json: SmartWorkspaceData;
+  updated_at: string;
 }
 
 function mapProfileRow(row: SupabaseProfileRow): UserProfileRecord {
@@ -765,7 +810,7 @@ export class SupabaseDataStore implements DataStore {
   async listCalculations(
     userId: string,
     email: string,
-    limit = 50
+    limit = 500
   ): Promise<CalculationRecord[]> {
     const cleanEmail = email.trim().toLowerCase();
     const filter = `or=(user_id.eq.${encodeURIComponent(userId)},email.eq.${encodeURIComponent(cleanEmail)})`;
@@ -824,6 +869,66 @@ export class SupabaseDataStore implements DataStore {
     await this.rest<unknown>(`numera_calculations?${filter}`, {
       method: 'DELETE',
     });
+  }
+
+  async getBusinessWorkspace(
+    userId: string
+  ): Promise<BusinessWorkspaceRecord | null> {
+    try {
+      const rows = await this.rest<SupabaseWorkspaceRow[]>(
+        `numera_workspaces?user_id=eq.${encodeURIComponent(userId)}&select=*&limit=1`
+      );
+      if (!Array.isArray(rows) || rows.length === 0) return null;
+      const row = rows[0];
+      return {
+        userId: row.user_id,
+        email: row.email,
+        workspace: row.workspace_json,
+        updatedAt: row.updated_at,
+      };
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : '';
+      if (msg.includes('(404)') || msg.includes('PGRST205')) {
+        return null;
+      }
+      throw err;
+    }
+  }
+
+  async upsertBusinessWorkspace(
+    record: BusinessWorkspaceRecord
+  ): Promise<BusinessWorkspaceRecord> {
+    const rows = await this.rest<SupabaseWorkspaceRow[]>(
+      'numera_workspaces?on_conflict=user_id',
+      {
+        method: 'POST',
+        prefer: 'resolution=merge-duplicates,return=representation',
+        body: {
+          user_id: record.userId,
+          email: record.email.trim().toLowerCase(),
+          business_name: record.workspace.businessName,
+          workspace_json: record.workspace,
+          updated_at: record.updatedAt,
+        },
+      }
+    );
+    if (Array.isArray(rows) && rows.length > 0) {
+      const row = rows[0];
+      return {
+        userId: row.user_id,
+        email: row.email,
+        workspace: row.workspace_json,
+        updatedAt: row.updated_at,
+      };
+    }
+    return record;
+  }
+
+  async deleteBusinessWorkspace(userId: string): Promise<void> {
+    await this.rest<unknown>(
+      `numera_workspaces?user_id=eq.${encodeURIComponent(userId)}`,
+      { method: 'DELETE' }
+    );
   }
 }
 

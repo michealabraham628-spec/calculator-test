@@ -31,6 +31,8 @@ interface DashboardViewProps {
   onLogout: () => void;
   onRefresh: () => void;
   onOpenPlans: () => void;
+  onOpenFinancialSuite?: () => void;
+  onOpenBusinessWorkspace?: () => void;
   onManagePaystackBilling: () => void;
   onCancelSubscription: () => Promise<void>;
   isManagingBilling: boolean;
@@ -72,6 +74,8 @@ export function DashboardView({
   onLogout,
   onRefresh,
   onOpenPlans,
+  onOpenFinancialSuite,
+  onOpenBusinessWorkspace,
   onManagePaystackBilling,
   onCancelSubscription,
   isManagingBilling,
@@ -262,6 +266,26 @@ export function DashboardView({
             >
               {effectivePlan === 'business' ? 'Change Plan' : 'Upgrade Plan'}
             </button>
+
+            {(effectivePlan === 'pro' || effectivePlan === 'business') && onOpenFinancialSuite && (
+              <button
+                type="button"
+                onClick={onOpenFinancialSuite}
+                className="px-3.5 py-2 text-xs font-medium bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 text-slate-900 dark:text-white rounded-lg whitespace-nowrap"
+              >
+                Financial Calculators
+              </button>
+            )}
+
+            {effectivePlan === 'business' && onOpenBusinessWorkspace && (
+              <button
+                type="button"
+                onClick={onOpenBusinessWorkspace}
+                className="px-3.5 py-2 text-xs font-medium bg-slate-900 dark:bg-white hover:bg-slate-800 dark:hover:bg-slate-100 text-white dark:text-slate-900 rounded-lg whitespace-nowrap"
+              >
+                Smart Workspace
+              </button>
+            )}
 
             {paystackConfigured && sub?.subscriptionCode && (
               <button

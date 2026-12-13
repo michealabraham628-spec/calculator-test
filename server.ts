@@ -60,6 +60,17 @@ import {
   usesScientificFeatures,
   type AngleUnit,
 } from './src/utils/calculator.ts';
+import { buildCalculationExplanation } from './src/utils/explanations.ts';
+import {
+  createDefaultWorkspace,
+  evaluateBusinessTool,
+  evaluateFinancialTool,
+  isBusinessToolId,
+  isFinancialToolId,
+  type SmartWorkspaceData,
+  type WorkspaceProduct,
+  type WorkspaceScenario,
+} from './src/utils/financialTools.ts';
 
 const currentModuleUrl = import.meta.url;
 const __filename = currentModuleUrl
@@ -761,7 +772,7 @@ export function createNumeraApp(deps: ServerDependencies = {}): {
       const transactions = await dataStore.listTransactionsByUser(user.id, user.email, 30);
       const calculations =
         effectivePlan === 'pro' || effectivePlan === 'business'
-          ? await dataStore.listCalculations(user.id, user.email, 50)
+          ? await dataStore.listCalculations(user.id, user.email, 500)
           : [];
 
       res.json({
@@ -851,6 +862,12 @@ export function createNumeraApp(deps: ServerDependencies = {}): {
         ok: true,
         value: evalResult.value,
         formatted: evalResult.formatted,
+        explanation: buildCalculationExplanation({
+          expression,
+          resultFormatted: evalResult.formatted,
+          angleUnit,
+          detailLevel: 'standard',
+        }),
         effectivePlan: 'free',
         usage: {
           used: nextUsed,
@@ -923,6 +940,12 @@ export function createNumeraApp(deps: ServerDependencies = {}): {
         ok: true,
         value: evalResult.value,
         formatted: evalResult.formatted,
+        explanation: buildCalculationExplanation({
+          expression,
+          resultFormatted: evalResult.formatted,
+          angleUnit,
+          detailLevel: canUseScientific ? 'detailed' : 'standard',
+        }),
         effectivePlan,
         savedCalculation: savedRecord,
         usage: {
@@ -948,7 +971,10 @@ export function createNumeraApp(deps: ServerDependencies = {}): {
         });
         return;
       }
-      const calculations = await dataStore.listCalculations(user.id, user.email, 50);
+      const rawLimit = Number(req.query.limit);
+      const limit =
+        Number.isInteger(rawLimit) && rawLimit > 0 ? Math.min(2000, rawLimit) : 1000;
+      const calculations = await dataStore.listCalculations(user.id, user.email, limit);
       res.json({ calculations });
     } catch {
       res.status(500).json({ error: 'Unable to load calculation history.' });
@@ -962,6 +988,333 @@ export function createNumeraApp(deps: ServerDependencies = {}): {
       res.json({ ok: true });
     } catch {
       res.status(500).json({ error: 'Unable to clear calculation history.' });
+    }
+  });
+
+  // --- Pro Advanced Financial Calculators ---
+  app.post('/api/tools/financial', requireAuth, async (req: RequestWithAuth, res: Response) => {
+    const user = req.authUser!;
+    const body = typeof req.body === 'object' && req.body !== null ? req.body : {};
+    const { toolId, inputs, currency: rawCurrency, saveToHistory } = body as {
+      toolId?: unknown;
+      inputs?: unknown;
+      currency?: unknown;
+      saveToHistory?: unknown;
+    };
+
+    if (!isFinancialToolId(toolId)) {
+      res.status(400).json({ error: 'Select a valid Pro financial calculator.' });
+      return;
+    }
+
+    try {
+      const subscription = await resolveSubscriptionForUser(user);
+      const effectivePlan = resolveEffectivePlan(subscription);
+      if (effectivePlan !== 'pro' && effectivePlan !== 'business') {
+        res.status(403).json({
+          error: 'Advanced financial calculators require a Pro or Business subscription.',
+          upgradeRequired: true,
+          effectivePlan,
+        });
+        return;
+      }
+
+      const profile = await ensureProfileForUser(user, req);
+      const currency: SupportedCurrency = isSupportedCurrency(rawCurrency)
+        ? rawCurrency
+        : profile.preferredCurrency;
+      const safeInputs =
+        typeof inputs === 'object' && inputs !== null && !Array.isArray(inputs)
+          ? (inputs as Record<string, unknown>)
+          : {};
+
+      const evaluated = evaluateFinancialTool(toolId, safeInputs, currency);
+      if (!evaluated.ok) {
+        res.status(400).json({ error: evaluated.error });
+        return;
+      }
+
+      let savedCalculation = null;
+      if (saveToHistory === true) {
+        const primaryMetric = evaluated.metrics[0];
+        savedCalculation = await dataStore.insertCalculation({
+          userId: user.id,
+          email: user.email,
+          expression: `${evaluated.title} (${primaryMetric?.label ?? 'Result'})`,
+          result: primaryMetric?.value ?? evaluated.summary.slice(0, 60),
+        });
+      }
+
+      res.json({
+        ...evaluated,
+        currency,
+        effectivePlan,
+        savedCalculation,
+      });
+    } catch {
+      res.status(500).json({ error: 'Unable to evaluate financial calculation.' });
+    }
+  });
+
+  // --- Business Calculators & Smart Workspace ---
+  app.post('/api/tools/business', requireAuth, async (req: RequestWithAuth, res: Response) => {
+    const user = req.authUser!;
+    const body = typeof req.body === 'object' && req.body !== null ? req.body : {};
+    const { toolId, inputs, currency: rawCurrency, saveToHistory } = body as {
+      toolId?: unknown;
+      inputs?: unknown;
+      currency?: unknown;
+      saveToHistory?: unknown;
+    };
+
+    if (!isBusinessToolId(toolId)) {
+      res.status(400).json({ error: 'Select a valid Business calculator.' });
+      return;
+    }
+
+    try {
+      const subscription = await resolveSubscriptionForUser(user);
+      const effectivePlan = resolveEffectivePlan(subscription);
+      if (effectivePlan !== 'business') {
+        res.status(403).json({
+          error: 'Business calculators require a Business subscription.',
+          upgradeRequired: true,
+          effectivePlan,
+        });
+        return;
+      }
+
+      const profile = await ensureProfileForUser(user, req);
+      const currency: SupportedCurrency = isSupportedCurrency(rawCurrency)
+        ? rawCurrency
+        : profile.preferredCurrency;
+      const safeInputs =
+        typeof inputs === 'object' && inputs !== null && !Array.isArray(inputs)
+          ? (inputs as Record<string, unknown>)
+          : {};
+
+      const evaluated = evaluateBusinessTool(toolId, safeInputs, currency);
+      if (!evaluated.ok) {
+        res.status(400).json({ error: evaluated.error });
+        return;
+      }
+
+      let savedCalculation = null;
+      if (saveToHistory === true) {
+        const primaryMetric = evaluated.metrics[0];
+        savedCalculation = await dataStore.insertCalculation({
+          userId: user.id,
+          email: user.email,
+          expression: `${evaluated.title} (${primaryMetric?.label ?? 'Result'})`,
+          result: primaryMetric?.value ?? evaluated.summary.slice(0, 60),
+        });
+      }
+
+      res.json({
+        ...evaluated,
+        currency,
+        effectivePlan,
+        savedCalculation,
+      });
+    } catch {
+      res.status(500).json({ error: 'Unable to evaluate business calculation.' });
+    }
+  });
+
+  app.get('/api/business/workspace', requireAuth, async (req: RequestWithAuth, res: Response) => {
+    const user = req.authUser!;
+    try {
+      const subscription = await resolveSubscriptionForUser(user);
+      const effectivePlan = resolveEffectivePlan(subscription);
+      if (effectivePlan !== 'business') {
+        res.status(403).json({
+          error: 'Smart Workspace requires a Business subscription.',
+          upgradeRequired: true,
+          effectivePlan,
+        });
+        return;
+      }
+
+      const existing = await dataStore.getBusinessWorkspace(user.id);
+      const workspace = existing?.workspace ?? createDefaultWorkspace();
+      res.json({
+        workspace,
+        persisted: Boolean(existing),
+        effectivePlan,
+      });
+    } catch {
+      res.status(500).json({ error: 'Unable to load Smart Workspace.' });
+    }
+  });
+
+  app.put('/api/business/workspace', requireAuth, async (req: RequestWithAuth, res: Response) => {
+    const user = req.authUser!;
+    try {
+      const subscription = await resolveSubscriptionForUser(user);
+      const effectivePlan = resolveEffectivePlan(subscription);
+      if (effectivePlan !== 'business') {
+        res.status(403).json({
+          error: 'Smart Workspace requires a Business subscription.',
+          upgradeRequired: true,
+          effectivePlan,
+        });
+        return;
+      }
+
+      const body = typeof req.body === 'object' && req.body !== null ? req.body : {};
+      const rawWs = (body as { workspace?: unknown }).workspace;
+      if (typeof rawWs !== 'object' || rawWs === null || Array.isArray(rawWs)) {
+        res.status(400).json({ error: 'Valid workspace data is required.' });
+        return;
+      }
+      const wsObj = rawWs as Record<string, unknown>;
+      const businessName =
+        typeof wsObj.businessName === 'string' && wsObj.businessName.trim()
+          ? wsObj.businessName.trim().slice(0, 80)
+          : 'My Business Workspace';
+      const monthlyFixedOverhead = Number(wsObj.monthlyFixedOverhead ?? 0);
+      const taxRatePct = Number(wsObj.taxRatePct ?? 0);
+      if (
+        !Number.isFinite(monthlyFixedOverhead) ||
+        monthlyFixedOverhead < 0 ||
+        monthlyFixedOverhead > 1e12 ||
+        !Number.isFinite(taxRatePct) ||
+        taxRatePct < 0 ||
+        taxRatePct > 100
+      ) {
+        res.status(400).json({ error: 'Overhead and tax rate must be valid non-negative numbers.' });
+        return;
+      }
+
+      const rawProducts = Array.isArray(wsObj.products) ? wsObj.products.slice(0, 50) : [];
+      const products: WorkspaceProduct[] = [];
+      for (let i = 0; i < rawProducts.length; i += 1) {
+        const item = rawProducts[i];
+        if (typeof item !== 'object' || item === null) continue;
+        const p = item as Record<string, unknown>;
+        const name =
+          typeof p.name === 'string' && p.name.trim()
+            ? p.name.trim().slice(0, 60)
+            : `Product ${i + 1}`;
+        const unitCost = Number(p.unitCost ?? 0);
+        const sellingPrice = Number(p.sellingPrice ?? 0);
+        const monthlyUnits = Number(p.monthlyUnits ?? 0);
+        const allocatedOverhead = Number(p.allocatedOverhead ?? 0);
+        if (
+          !Number.isFinite(unitCost) ||
+          unitCost < 0 ||
+          !Number.isFinite(sellingPrice) ||
+          sellingPrice < 0 ||
+          !Number.isFinite(monthlyUnits) ||
+          monthlyUnits < 0 ||
+          !Number.isFinite(allocatedOverhead) ||
+          allocatedOverhead < 0
+        ) {
+          res.status(400).json({ error: `Product "${name}" has invalid numeric values.` });
+          return;
+        }
+        products.push({
+          id:
+            typeof p.id === 'string' && p.id.trim()
+              ? p.id.trim().slice(0, 40)
+              : `prod_${i + 1}`,
+          name,
+          unitCost,
+          sellingPrice,
+          monthlyUnits,
+          allocatedOverhead,
+        });
+      }
+
+      const rawScenarios = Array.isArray(wsObj.scenarios) ? wsObj.scenarios.slice(0, 20) : [];
+      const scenarios: WorkspaceScenario[] = [];
+      for (let i = 0; i < rawScenarios.length; i += 1) {
+        const item = rawScenarios[i];
+        if (typeof item !== 'object' || item === null) continue;
+        const s = item as Record<string, unknown>;
+        const name =
+          typeof s.name === 'string' && s.name.trim()
+            ? s.name.trim().slice(0, 60)
+            : `Scenario ${i + 1}`;
+        const priceChangePct = Number(s.priceChangePct ?? 0);
+        const costChangePct = Number(s.costChangePct ?? 0);
+        const volumeChangePct = Number(s.volumeChangePct ?? 0);
+        const overheadChangePct = Number(s.overheadChangePct ?? 0);
+        if (
+          !Number.isFinite(priceChangePct) ||
+          priceChangePct < -100 ||
+          priceChangePct > 1000 ||
+          !Number.isFinite(costChangePct) ||
+          costChangePct < -100 ||
+          costChangePct > 1000 ||
+          !Number.isFinite(volumeChangePct) ||
+          volumeChangePct < -100 ||
+          volumeChangePct > 1000 ||
+          !Number.isFinite(overheadChangePct) ||
+          overheadChangePct < -100 ||
+          overheadChangePct > 1000
+        ) {
+          res.status(400).json({ error: `Scenario "${name}" has out-of-range percentage values.` });
+          return;
+        }
+        scenarios.push({
+          id:
+            typeof s.id === 'string' && s.id.trim()
+              ? s.id.trim().slice(0, 40)
+              : `scen_${i + 1}`,
+          name,
+          priceChangePct,
+          costChangePct,
+          volumeChangePct,
+          overheadChangePct,
+        });
+      }
+
+      const nowIso = new Date().toISOString();
+      const sanitizedWorkspace: SmartWorkspaceData = {
+        businessName,
+        monthlyFixedOverhead,
+        taxRatePct,
+        products,
+        scenarios,
+        updatedAt: nowIso,
+      };
+
+      const saved = await dataStore.upsertBusinessWorkspace({
+        userId: user.id,
+        email: user.email,
+        workspace: sanitizedWorkspace,
+        updatedAt: nowIso,
+      });
+
+      res.json({
+        workspace: saved.workspace,
+        persisted: true,
+        effectivePlan,
+      });
+    } catch {
+      res.status(500).json({ error: 'Unable to save Smart Workspace. Make sure Supabase schema updates are applied.' });
+    }
+  });
+
+  app.delete('/api/business/workspace', requireAuth, async (req: RequestWithAuth, res: Response) => {
+    const user = req.authUser!;
+    try {
+      const subscription = await resolveSubscriptionForUser(user);
+      const effectivePlan = resolveEffectivePlan(subscription);
+      if (effectivePlan !== 'business') {
+        res.status(403).json({
+          error: 'Smart Workspace requires a Business subscription.',
+          upgradeRequired: true,
+          effectivePlan,
+        });
+        return;
+      }
+
+      await dataStore.deleteBusinessWorkspace(user.id);
+      res.json({ ok: true, workspace: createDefaultWorkspace() });
+    } catch {
+      res.status(500).json({ error: 'Unable to reset Smart Workspace.' });
     }
   });
 

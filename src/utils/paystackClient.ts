@@ -1,3 +1,10 @@
+import type { CalculationExplanation } from './explanations';
+import type {
+  BusinessToolId,
+  FinancialToolId,
+  SmartWorkspaceData,
+  ToolEvaluationResult,
+} from './financialTools';
 import type { PaidPlanId, PlanId, SupportedCurrency } from './plans';
 
 export interface RuntimePublicConfig {
@@ -276,6 +283,7 @@ export async function evaluateCalculationOnServer(
   ok: true;
   value: number;
   formatted: string;
+  explanation?: CalculationExplanation;
   effectivePlan: PlanId;
   savedCalculation?: CloudCalculationItem | null;
   usage: UsageSummary;
@@ -286,14 +294,78 @@ export async function evaluateCalculationOnServer(
   });
 }
 
-export async function fetchCloudHistory(): Promise<{
+export async function fetchCloudHistory(limit = 1000): Promise<{
   calculations: CloudCalculationItem[];
 }> {
-  return apiRequest('/api/calculations/history');
+  return apiRequest(`/api/calculations/history?limit=${limit}`);
 }
 
 export async function clearCloudHistory(): Promise<void> {
   await apiRequest('/api/calculations/history', { method: 'DELETE' });
+}
+
+export async function evaluateFinancialToolOnServer(params: {
+  toolId: FinancialToolId;
+  inputs: Record<string, unknown>;
+  currency: SupportedCurrency;
+  saveToHistory?: boolean;
+}): Promise<
+  Extract<ToolEvaluationResult, { ok: true }> & {
+    currency: SupportedCurrency;
+    effectivePlan: PlanId;
+    savedCalculation?: CloudCalculationItem | null;
+  }
+> {
+  return apiRequest('/api/tools/financial', {
+    method: 'POST',
+    body: JSON.stringify(params),
+  });
+}
+
+export async function evaluateBusinessToolOnServer(params: {
+  toolId: BusinessToolId;
+  inputs: Record<string, unknown>;
+  currency: SupportedCurrency;
+  saveToHistory?: boolean;
+}): Promise<
+  Extract<ToolEvaluationResult, { ok: true }> & {
+    currency: SupportedCurrency;
+    effectivePlan: PlanId;
+    savedCalculation?: CloudCalculationItem | null;
+  }
+> {
+  return apiRequest('/api/tools/business', {
+    method: 'POST',
+    body: JSON.stringify(params),
+  });
+}
+
+export async function fetchBusinessWorkspace(): Promise<{
+  workspace: SmartWorkspaceData;
+  persisted: boolean;
+  effectivePlan: PlanId;
+}> {
+  return apiRequest('/api/business/workspace');
+}
+
+export async function saveBusinessWorkspace(
+  workspace: SmartWorkspaceData
+): Promise<{
+  workspace: SmartWorkspaceData;
+  persisted: boolean;
+  effectivePlan: PlanId;
+}> {
+  return apiRequest('/api/business/workspace', {
+    method: 'PUT',
+    body: JSON.stringify({ workspace }),
+  });
+}
+
+export async function resetBusinessWorkspace(): Promise<{
+  ok: boolean;
+  workspace: SmartWorkspaceData;
+}> {
+  return apiRequest('/api/business/workspace', { method: 'DELETE' });
 }
 
 export async function initializePaystackCheckout(params: {

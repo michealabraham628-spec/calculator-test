@@ -181,3 +181,20 @@ create policy "Users can view own calculations"
     auth.uid() = user_id
     or lower(coalesce(auth.jwt() ->> 'email', '')) = lower(email)
   );
+
+-- 8. Business Smart Workspace Persistence
+create table if not exists public.numera_workspaces (
+  user_id uuid primary key references auth.users(id) on delete cascade,
+  email text not null,
+  business_name text not null default 'My Business Workspace',
+  workspace_json jsonb not null,
+  updated_at timestamptz not null default now()
+);
+
+alter table public.numera_workspaces enable row level security;
+
+drop policy if exists "Users can view own workspace" on public.numera_workspaces;
+create policy "Users can view own workspace"
+  on public.numera_workspaces for select
+  using (auth.uid() = user_id);
+

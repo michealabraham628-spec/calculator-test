@@ -256,6 +256,10 @@ test('blocks unauthorized access to dashboard and payment endpoints', async () =
       ['POST', '/api/paystack/manage-link'],
       ['POST', '/api/paystack/cancel'],
       ['GET', '/api/calculations/history'],
+      ['POST', '/api/tools/financial'],
+      ['POST', '/api/tools/business'],
+      ['GET', '/api/business/workspace'],
+      ['PUT', '/api/business/workspace'],
     ] as const) {
       const res = await fetch(`${srv.baseUrl}${path}`, {
         method,
@@ -797,6 +801,276 @@ test('computes adEligible accurately for guests, Free, Pro, Business, and subscr
     } finally {
       dataStore.getSubscriptionByUserId = origGetSub;
     }
+  } finally {
+    await srv.close();
+  }
+});
+
+test('enforces plan gating and functionality for explanations, Pro tools, Business tools, Smart Workspace, and >50 cloud history', async () => {
+  const { app, dataStore, usersByEmail } = createMockTestServer();
+  const srv = await startEphemeral(app);
+  try {
+    await fetch(`${srv.baseUrl}/api/auth/register`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        email: 'suite@example.com',
+        password: 'Password123!',
+        fullName: 'Suite User',
+      }),
+    });
+    const loginRes = await fetch(`${srv.baseUrl}/api/auth/login`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ email: 'suite@example.com', password: 'Password123!' }),
+    });
+    const cookie = extractCookies(loginRes);
+    const userId = usersByEmail.get('suite@example.com')!.id;
+
+    // 1. Free user receives standard explanation and is blocked from Pro & Business tools
+    const freeEval = await fetch(`${srv.baseUrl}/api/calculations/evaluate`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Cookie: cookie,
+        'X-Requested-With': 'Numera',
+      },
+      body: JSON.stringify({ expression: '12 + 34' }),
+    });
+    assert.equal(freeEval.status, 200);
+    const freeEvalJson = (await freeEval.json()) as {
+      explanation: { level: string; steps?: string[] };
+    };
+    assert.equal(freeEvalJson.explanation.level, 'standard');
+    assert.equal(freeEvalJson.explanation.steps, undefined);
+
+    const freeFin = await fetch(`${srv.baseUrl}/api/tools/financial`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Cookie: cookie,
+        'X-Requested-With': 'Numera',
+      },
+      body: JSON.stringify({ toolId: 'compound_interest', inputs: {} }),
+    });
+    assert.equal(freeFin.status, 403);
+
+    const freeBiz = await fetch(`${srv.baseUrl}/api/tools/business`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Cookie: cookie,
+        'X-Requested-With': 'Numera',
+      },
+      body: JSON.stringify({ toolId: 'business_profit', inputs: {} }),
+    });
+    assert.equal(freeBiz.status, 403);
+
+    const freeWs = await fetch(`${srv.baseUrl}/api/business/workspace`, {
+      headers: { Cookie: cookie },
+    });
+    assert.equal(freeWs.status, 403);
+
+    // 2. Upgrade user to Pro -> detailed explanation, Pro tools allowed, >50 cloud history supported, Business still 403
+    const futureDate = new Date(Date.now() + 25 * 24 * 60 * 60 * 1000).toISOString();
+    await dataStore.upsertSubscription({
+      email: 'suite@example.com',
+      userId,
+      planId: 'pro',
+      currency: 'NGN',
+      status: 'active',
+      subscriptionCode: 'SUB_suite_pro',
+      customerCode: 'CUS_suite',
+      planCode: 'PLN_pro_ngn',
+      lastReference: 'ref_suite_pro',
+      currentPeriodStart: new Date().toISOString(),
+      currentPeriodEnd: futureDate,
+      nextPaymentDate: futureDate,
+      cancelledAt: null,
+      updatedAt: new Date().toISOString(),
+    });
+
+    const proEval = await fetch(`${srv.baseUrl}/api/calculations/evaluate`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Cookie: cookie,
+        'X-Requested-With': 'Numera',
+      },
+      body: JSON.stringify({ expression: 'sin(30) + 100 * 10%', angleUnit: 'deg' }),
+    });
+    assert.equal(proEval.status, 200);
+    const proEvalJson = (await proEval.json()) as {
+      explanation: { level: string; steps?: string[] };
+    };
+    assert.equal(proEvalJson.explanation.level, 'detailed');
+    assert.ok(Array.isArray(proEvalJson.explanation.steps) && proEvalJson.explanation.steps.length > 0);
+
+    const proFin = await fetch(`${srv.baseUrl}/api/tools/financial`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Cookie: cookie,
+        'X-Requested-With': 'Numera',
+      },
+      body: JSON.stringify({
+        toolId: 'compound_interest',
+        currency: 'NGN',
+        saveToHistory: true,
+        inputs: { principal: 100000, monthlyContribution: 0, annualRate: 10, years: 1, compounding: 'annually' },
+      }),
+    });
+    assert.equal(proFin.status, 200);
+    const proFinJson = (await proFin.json()) as { ok: boolean; savedCalculation?: { id: string } };
+    assert.equal(proFinJson.ok, true);
+    assert.ok(proFinJson.savedCalculation?.id);
+
+    const proInvalidFin = await fetch(`${srv.baseUrl}/api/tools/financial`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Cookie: cookie,
+        'X-Requested-With': 'Numera',
+      },
+      body: JSON.stringify({
+        toolId: 'break_even',
+        inputs: { fixedCosts: 1000, variableCostPerUnit: 500, sellingPricePerUnit: 400 },
+      }),
+    });
+    assert.equal(proInvalidFin.status, 400);
+
+    const proBizBlocked = await fetch(`${srv.baseUrl}/api/tools/business`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Cookie: cookie,
+        'X-Requested-With': 'Numera',
+      },
+      body: JSON.stringify({ toolId: 'business_profit', inputs: {} }),
+    });
+    assert.equal(proBizBlocked.status, 403);
+
+    // Seed 65 calculations and verify cloud history returns >50 records
+    for (let i = 1; i <= 65; i += 1) {
+      await dataStore.insertCalculation({
+        userId,
+        email: 'suite@example.com',
+        expression: `${i} + 10`,
+        result: `${i + 10}`,
+      });
+    }
+    const histRes = await fetch(`${srv.baseUrl}/api/calculations/history`, {
+      headers: { Cookie: cookie },
+    });
+    assert.equal(histRes.status, 200);
+    const histJson = (await histRes.json()) as { calculations: Array<{ id: string }> };
+    assert.ok(histJson.calculations.length >= 65);
+
+    // 3. Upgrade user to Business -> Business tools & Smart Workspace CRUD succeed
+    await dataStore.upsertSubscription({
+      email: 'suite@example.com',
+      userId,
+      planId: 'business',
+      currency: 'NGN',
+      status: 'active',
+      subscriptionCode: 'SUB_suite_biz',
+      customerCode: 'CUS_suite',
+      planCode: 'PLN_biz_ngn',
+      lastReference: 'ref_suite_biz',
+      currentPeriodStart: new Date().toISOString(),
+      currentPeriodEnd: futureDate,
+      nextPaymentDate: futureDate,
+      cancelledAt: null,
+      updatedAt: new Date().toISOString(),
+    });
+
+    const bizToolRes = await fetch(`${srv.baseUrl}/api/tools/business`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Cookie: cookie,
+        'X-Requested-With': 'Numera',
+      },
+      body: JSON.stringify({
+        toolId: 'business_profit',
+        currency: 'NGN',
+        inputs: { revenue: 1000000, cogs: 400000, operatingExpenses: 100000, taxRatePct: 10 },
+      }),
+    });
+    assert.equal(bizToolRes.status, 200);
+    const bizToolJson = (await bizToolRes.json()) as { metrics: Array<{ value: string }> };
+    assert.equal(bizToolJson.metrics[0].value, '₦450,000');
+
+    const getDefaultWs = await fetch(`${srv.baseUrl}/api/business/workspace`, {
+      headers: { Cookie: cookie },
+    });
+    assert.equal(getDefaultWs.status, 200);
+    const defaultWsJson = (await getDefaultWs.json()) as {
+      persisted: boolean;
+      workspace: { businessName: string; products: unknown[]; scenarios: unknown[] };
+    };
+    assert.equal(defaultWsJson.persisted, false);
+
+    const putWs = await fetch(`${srv.baseUrl}/api/business/workspace`, {
+      method: 'PUT',
+      headers: {
+        'Content-Type': 'application/json',
+        Cookie: cookie,
+        'X-Requested-With': 'Numera',
+      },
+      body: JSON.stringify({
+        workspace: {
+          businessName: 'Numera Retail Co',
+          monthlyFixedOverhead: 250000,
+          taxRatePct: 12,
+          products: [
+            {
+              id: 'p1',
+              name: 'Custom SKU',
+              unitCost: 2000,
+              sellingPrice: 5000,
+              monthlyUnits: 120,
+              allocatedOverhead: 20000,
+            },
+          ],
+          scenarios: [
+            {
+              id: 's1',
+              name: 'Scale +20%',
+              priceChangePct: 0,
+              costChangePct: -5,
+              volumeChangePct: 20,
+              overheadChangePct: 0,
+            },
+          ],
+        },
+      }),
+    });
+    assert.equal(putWs.status, 200);
+
+    const getSavedWs = await fetch(`${srv.baseUrl}/api/business/workspace`, {
+      headers: { Cookie: cookie },
+    });
+    assert.equal(getSavedWs.status, 200);
+    const savedWsJson = (await getSavedWs.json()) as {
+      persisted: boolean;
+      workspace: { businessName: string; products: Array<{ name: string }> };
+    };
+    assert.equal(savedWsJson.persisted, true);
+    assert.equal(savedWsJson.workspace.businessName, 'Numera Retail Co');
+    assert.equal(savedWsJson.workspace.products[0].name, 'Custom SKU');
+
+    const resetWs = await fetch(`${srv.baseUrl}/api/business/workspace`, {
+      method: 'DELETE',
+      headers: { Cookie: cookie, 'X-Requested-With': 'Numera' },
+    });
+    assert.equal(resetWs.status, 200);
+    const resetWsJson = (await resetWs.json()) as {
+      persisted: boolean;
+      workspace: { businessName: string };
+    };
+    assert.equal(resetWsJson.persisted, false);
+    assert.equal(resetWsJson.workspace.businessName, 'My Business Workspace');
   } finally {
     await srv.close();
   }

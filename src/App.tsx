@@ -2,17 +2,26 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { LineChart, Lock, X } from 'lucide-react';
 import { AdBanner } from './components/AdBanner';
 import { AuthModal, type AuthModalMode } from './components/AuthModal';
-import { CalculatorPanel } from './components/CalculatorPanel';
+import { BusinessSuitePanel } from './components/BusinessSuitePanel';
+import { CalculatorPanel, type CalculatorLaunchPreset } from './components/CalculatorPanel';
 import { DashboardView } from './components/DashboardView';
+import { FinancialSuitePanel } from './components/FinancialSuitePanel';
 import { Footer } from './components/Footer';
 import { GraphPanel } from './components/GraphPanel';
 import { Header, type ActiveTab } from './components/Header';
 import { HistoryPanel } from './components/HistoryPanel';
+import { HomeView, type CalculatorLaunchTarget } from './components/HomeView';
 import { LimitBanner } from './components/LimitBanner';
 import { PlansView } from './components/PlansView';
 import { ThemeToggle } from './components/ThemeToggle';
 import { UpgradeModal } from './components/UpgradeModal';
 import { shouldDisplayAds, type EntitlementStatus } from './utils/adsterra';
+import {
+  buildCalculationExplanation,
+  type CalculationExplanation,
+} from './utils/explanations';
+import type { BusinessToolId, FinancialToolId } from './utils/financialTools';
+import { downloadCalculationPdfReport } from './utils/reportExport';
 import {
   appendDigitOrDot,
   appendExponent,
@@ -52,6 +61,7 @@ import {
 import {
   PLANS,
   STORAGE_KEYS,
+  capHistoryForPlan,
   getPlanStatusSummary,
   isPlanLimitReached,
   type HistoryItem,
@@ -84,20 +94,27 @@ function readStoredCurrencyOverride(): SupportedCurrency | null {
   return null;
 }
 
-function readStoredGuestHistory(): HistoryItem[] {
+function getFreeHistoryStorageKey(userId: string | null): string {
+  return userId ? `${STORAGE_KEYS.guestHistory}_${userId}` : STORAGE_KEYS.guestHistory;
+}
+
+function readStoredFreeHistory(userId: string | null = null): HistoryItem[] {
   try {
-    const raw = localStorage.getItem(STORAGE_KEYS.guestHistory);
+    const raw = localStorage.getItem(getFreeHistoryStorageKey(userId));
     if (!raw) return [];
     const parsed = JSON.parse(raw);
     if (Array.isArray(parsed)) {
-      return parsed.filter(
-        (item): item is HistoryItem =>
-          typeof item === 'object' &&
-          item !== null &&
-          typeof item.id === 'string' &&
-          typeof item.expression === 'string' &&
-          typeof item.result === 'string' &&
-          typeof item.timestamp === 'string'
+      return capHistoryForPlan(
+        parsed.filter(
+          (item): item is HistoryItem =>
+            typeof item === 'object' &&
+            item !== null &&
+            typeof item.id === 'string' &&
+            typeof item.expression === 'string' &&
+            typeof item.result === 'string' &&
+            typeof item.timestamp === 'string'
+        ),
+        'free'
       );
     }
   } catch {
@@ -116,14 +133,20 @@ function formatHistoryTime(iso: string): string {
 }
 
 export default function App() {
-  const [activeTab, setActiveTab] = useState<ActiveTab>('calculator');
+  const [activeTab, setActiveTab] = useState<ActiveTab>('home');
+  const [launchPreset, setLaunchPreset] = useState<CalculatorLaunchPreset | null>(null);
   const [isDark, setIsDark] = useState<boolean>(readStoredTheme);
 
   // Authoritative server-backed plan, usage, and auth state (never read plan/used from localStorage)
   const [authUser, setAuthUser] = useState<AuthUser | null>(null);
   const [plan, setPlan] = useState<PlanId>('free');
   const [used, setUsed] = useState<number>(0);
-  const [history, setHistory] = useState<HistoryItem[]>(readStoredGuestHistory);
+  const [history, setHistory] = useState<HistoryItem[]>(() => readStoredFreeHistory(null));
+  const [workspaceSection, setWorkspaceSection] = useState<'calculator' | 'financial' | 'business'>('calculator');
+  const [selectedFinancialTool, setSelectedFinancialTool] = useState<FinancialToolId | undefined>(undefined);
+  const [selectedBusinessTool, setSelectedBusinessTool] = useState<BusinessToolId | undefined>(undefined);
+  const [selectedBusinessSubView, setSelectedBusinessSubView] = useState<'calculators' | 'workspace' | undefined>(undefined);
+  const [lastExplanation, setLastExplanation] = useState<CalculationExplanation | null>(null);
 
   const [currency, setCurrency] = useState<SupportedCurrency>(
     () => readStoredCurrencyOverride() ?? 'USD'
@@ -195,13 +218,16 @@ export default function App() {
   }, [isDark]);
 
   useEffect(() => {
-    if (authUser) return;
+    if (authUser && (plan === 'pro' || plan === 'business')) return;
     try {
-      localStorage.setItem(STORAGE_KEYS.guestHistory, JSON.stringify(history));
+      localStorage.setItem(
+        getFreeHistoryStorageKey(authUser?.id ?? null),
+        JSON.stringify(capHistoryForPlan(history, 'free'))
+      );
     } catch {
       // ignore storage write error
     }
-  }, [history, authUser]);
+  }, [history, authUser, plan]);
 
   const syncSessionAndDashboard = useCallback(async (attempt = 0) => {
     try {
@@ -246,6 +272,10 @@ export default function App() {
         } catch {
           // ignore if cloud history temporarily unavailable
         }
+      } else if (sess.authenticated && sess.user) {
+        setHistory(readStoredFreeHistory(sess.user.id));
+      } else {
+        setHistory(readStoredFreeHistory(null));
       }
 
       setStatusNotice((prev) =>
@@ -520,6 +550,82 @@ export default function App() {
     setAuthModalOpen(true);
   };
 
+  const handleSelectTab = (tab: ActiveTab) => {
+    setActiveTab(tab);
+    window.scrollTo({ top: 0, behavior: 'auto' });
+  };
+
+  const handleLaunchCalculator = (target?: CalculatorLaunchTarget) => {
+    setActiveTab('calculator');
+    window.scrollTo({ top: 0, behavior: 'auto' });
+
+    if (target?.workspaceSection === 'financial') {
+      setWorkspaceSection('financial');
+      if (target.financialToolId) {
+        setSelectedFinancialTool(target.financialToolId);
+      }
+      return;
+    }
+
+    if (target?.workspaceSection === 'business') {
+      setWorkspaceSection('business');
+      if (target.businessSubView) {
+        setSelectedBusinessSubView(target.businessSubView);
+      }
+      if (target.businessToolId) {
+        setSelectedBusinessTool(target.businessToolId);
+      }
+      return;
+    }
+
+    setWorkspaceSection('calculator');
+
+    if (target?.panelMode === 'convert') {
+      setLaunchPreset({
+        id: Date.now(),
+        panelMode: 'convert',
+        convCategory: target.convCategory ?? 'length',
+      });
+      return;
+    }
+
+    setLaunchPreset({
+      id: Date.now(),
+      panelMode: 'calculator',
+    });
+
+    if (target?.expression) {
+      setErrorMessage(null);
+      setJustEvaluated(false);
+      setLastExplanation(null);
+      setExpression(target.expression);
+    }
+
+    if (target?.graphOpen) {
+      if (!canUseScientific) {
+        openUpgradeModal('graphing_locked');
+        return;
+      }
+      setScientificMode(true);
+      setShowGraph(true);
+      if (target.graphExpression) {
+        setGraphExpression(target.graphExpression);
+      }
+      return;
+    }
+
+    if (target?.scientific) {
+      if (!canUseScientific) {
+        openUpgradeModal('scientific_locked');
+        return;
+      }
+      setScientificMode(true);
+      setShowGraph(true);
+    } else if (target?.scientific === false) {
+      setScientificMode(false);
+    }
+  };
+
   const handleCurrencyChange = async (nextCurrency: SupportedCurrency) => {
     setCurrency(nextCurrency);
     setHasManualCurrency(true);
@@ -545,6 +651,7 @@ export default function App() {
     if (isBlocked) return;
     setErrorMessage(null);
     setJustEvaluated(false);
+    setLastExplanation(null);
     setExpression(value);
     if (canUseScientific && expressionUsesVariableX(value)) {
       setGraphExpression(value);
@@ -667,6 +774,7 @@ export default function App() {
     setResultDisplay('0');
     setErrorMessage(null);
     setJustEvaluated(false);
+    setLastExplanation(null);
   };
 
   const handleEvaluate = async () => {
@@ -719,6 +827,18 @@ export default function App() {
       setJustEvaluated(true);
       setPlan(serverRes.effectivePlan);
       setUsed(serverRes.usage.used);
+      setLastExplanation(
+        serverRes.explanation ??
+          buildCalculationExplanation({
+            expression: exprToEval,
+            resultFormatted: serverRes.formatted,
+            angleUnit,
+            detailLevel:
+              serverRes.effectivePlan === 'pro' || serverRes.effectivePlan === 'business'
+                ? 'detailed'
+                : 'standard',
+          })
+      );
 
       const newItem: HistoryItem = serverRes.savedCalculation
         ? {
@@ -737,7 +857,9 @@ export default function App() {
             }),
           };
 
-      setHistory((prev) => [newItem, ...prev]);
+      setHistory((prev) =>
+        capHistoryForPlan([newItem, ...prev], serverRes.effectivePlan)
+      );
 
       if (isPlanLimitReached(serverRes.effectivePlan, serverRes.usage.used)) {
         openUpgradeModal('limit_reached');
@@ -765,6 +887,14 @@ export default function App() {
     setResultDisplay(item.result);
     setErrorMessage(null);
     setJustEvaluated(false);
+    setLastExplanation(
+      buildCalculationExplanation({
+        expression: item.expression,
+        resultFormatted: item.result,
+        angleUnit,
+        detailLevel: canUseScientific ? 'detailed' : 'standard',
+      })
+    );
   };
 
   const handleClearHistory = async () => {
@@ -848,7 +978,7 @@ export default function App() {
     setAuthUser(null);
     setDashboardData(null);
     setSubscriptionRecord(null);
-    setHistory(readStoredGuestHistory());
+    setHistory(readStoredFreeHistory(null));
     await syncSessionAndDashboard();
     setStatusNotice({
       tone: 'success',
@@ -892,7 +1022,7 @@ export default function App() {
     <div className="min-h-screen w-full overflow-x-hidden flex flex-col bg-[#F6F7F9] dark:bg-slate-950 text-slate-900 dark:text-slate-100">
       <Header
         activeTab={activeTab}
-        onSelectTab={setActiveTab}
+        onSelectTab={handleSelectTab}
         plan={plan}
         authUser={authUser}
         onOpenAuth={() => openAuthModal('login')}
@@ -901,40 +1031,66 @@ export default function App() {
         }
       />
 
-      <main className="flex-1 w-full max-w-[1160px] mx-auto px-3 sm:px-8 py-3 sm:py-5">
+      <main
+        className={
+          activeTab === 'home'
+            ? 'flex-1 w-full min-w-0'
+            : 'flex-1 w-full max-w-[1160px] mx-auto px-3 sm:px-8 py-3 sm:py-5'
+        }
+      >
         {statusNotice && (
           <div
             role="status"
-            className={`mb-5 rounded-xl border px-4 py-3 flex items-center justify-between gap-3 text-xs ${
-              statusNotice.tone === 'success'
-                ? 'bg-white dark:bg-slate-900 border-emerald-200 dark:border-emerald-900/60 text-emerald-700 dark:text-emerald-300'
-                : 'bg-white dark:bg-slate-900 border-rose-200 dark:border-rose-900/60 text-rose-700 dark:text-rose-300'
+            className={`${
+              activeTab === 'home'
+                ? 'max-w-[1160px] mx-auto px-4 sm:px-8 pt-4'
+                : ''
             }`}
           >
-            <span>{statusNotice.message}</span>
-            <div className="flex items-center gap-2 shrink-0">
-              {statusNotice.tone === 'error' && statusNotice.message.includes('404') && (
+            <div
+              className={`mb-5 rounded-xl border px-4 py-3 flex items-center justify-between gap-3 text-xs ${
+                statusNotice.tone === 'success'
+                  ? 'bg-white dark:bg-slate-900 border-emerald-200 dark:border-emerald-900/60 text-emerald-700 dark:text-emerald-300'
+                  : 'bg-white dark:bg-slate-900 border-rose-200 dark:border-rose-900/60 text-rose-700 dark:text-rose-300'
+              }`}
+            >
+              <span>{statusNotice.message}</span>
+              <div className="flex items-center gap-2 shrink-0">
+                {statusNotice.tone === 'error' && statusNotice.message.includes('404') && (
+                  <button
+                    type="button"
+                    onClick={() => syncSessionAndDashboard(0)}
+                    className="px-2.5 py-1 text-[11px] font-medium rounded-md border border-rose-200 dark:border-rose-800 hover:bg-rose-50 dark:hover:bg-rose-950/40"
+                  >
+                    Retry
+                  </button>
+                )}
                 <button
                   type="button"
-                  onClick={() => syncSessionAndDashboard(0)}
-                  className="px-2.5 py-1 text-[11px] font-medium rounded-md border border-rose-200 dark:border-rose-800 hover:bg-rose-50 dark:hover:bg-rose-950/40"
+                  onClick={() => setStatusNotice(null)}
+                  aria-label="Dismiss notification"
+                  className="text-slate-400 hover:text-slate-600 dark:hover:text-slate-200 p-0.5 rounded"
                 >
-                  Retry
+                  <X className="w-3.5 h-3.5" aria-hidden="true" />
                 </button>
-              )}
-              <button
-                type="button"
-                onClick={() => setStatusNotice(null)}
-                aria-label="Dismiss notification"
-                className="text-slate-400 hover:text-slate-600 dark:hover:text-slate-200 p-0.5 rounded"
-              >
-                <X className="w-3.5 h-3.5" aria-hidden="true" />
-              </button>
+              </div>
             </div>
           </div>
         )}
 
-        {activeTab === 'calculator' ? (
+        {activeTab === 'home' ? (
+          <HomeView
+            currency={currency}
+            currentPlan={plan}
+            authUser={authUser}
+            onCurrencyChange={handleCurrencyChange}
+            onLaunchCalculator={handleLaunchCalculator}
+            onOpenPlans={() => handleSelectTab('plans')}
+            onOpenDashboard={() => handleSelectTab('dashboard')}
+            onOpenAuth={(mode) => openAuthModal(mode)}
+            onSelectPaidPlan={(planId) => startPaystackCheckout(planId)}
+          />
+        ) : activeTab === 'calculator' ? (
           <section className="space-y-3 sm:space-y-4 min-w-0">
             <AdBanner placement="calculator" isEligible={canShowCalculatorAds} />
 
@@ -948,29 +1104,31 @@ export default function App() {
                 </p>
               </div>
               <div className="flex items-center gap-2.5 shrink-0">
-                <button
-                  type="button"
-                  aria-pressed={effectiveGraphOpen}
-                  onClick={() => {
-                    if (!canUseScientific) {
-                      openUpgradeModal('graphing_locked');
-                      return;
-                    }
-                    setShowGraph((prev) => !prev);
-                  }}
-                  className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border text-xs font-medium transition-colors whitespace-nowrap shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-600 ${
-                    effectiveGraphOpen
-                      ? 'bg-blue-600 border-blue-600 text-white'
-                      : 'bg-white dark:bg-slate-900 border-slate-200 dark:border-slate-800 text-slate-700 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-800'
-                  }`}
-                >
-                  {!canUseScientific ? (
-                    <Lock className="w-3.5 h-3.5 text-slate-400" aria-hidden="true" />
-                  ) : (
-                    <LineChart className="w-3.5 h-3.5" aria-hidden="true" />
-                  )}
-                  <span>Graph</span>
-                </button>
+                {workspaceSection === 'calculator' && (
+                  <button
+                    type="button"
+                    aria-pressed={effectiveGraphOpen}
+                    onClick={() => {
+                      if (!canUseScientific) {
+                        openUpgradeModal('graphing_locked');
+                        return;
+                      }
+                      setShowGraph((prev) => !prev);
+                    }}
+                    className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border text-xs font-medium transition-colors whitespace-nowrap shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-600 ${
+                      effectiveGraphOpen
+                        ? 'bg-blue-600 border-blue-600 text-white'
+                        : 'bg-white dark:bg-slate-900 border-slate-200 dark:border-slate-800 text-slate-700 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-800'
+                    }`}
+                  >
+                    {!canUseScientific ? (
+                      <Lock className="w-3.5 h-3.5 text-slate-400" aria-hidden="true" />
+                    ) : (
+                      <LineChart className="w-3.5 h-3.5" aria-hidden="true" />
+                    )}
+                    <span>Graph</span>
+                  </button>
+                )}
                 <ThemeToggle
                   isDark={isDark}
                   onToggle={() => setIsDark((prev) => !prev)}
@@ -978,7 +1136,55 @@ export default function App() {
               </div>
             </div>
 
-            {isBlocked && (
+            <div
+              role="tablist"
+              aria-label="Workspace tools"
+              className="flex items-center gap-1 p-1 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 overflow-x-auto"
+            >
+              <button
+                type="button"
+                role="tab"
+                aria-selected={workspaceSection === 'calculator'}
+                onClick={() => setWorkspaceSection('calculator')}
+                className={`px-3.5 py-2 rounded-lg text-xs font-semibold transition-colors whitespace-nowrap shrink-0 ${
+                  workspaceSection === 'calculator'
+                    ? 'bg-blue-600 text-white'
+                    : 'text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800'
+                }`}
+              >
+                Calculator &amp; Converter
+              </button>
+              <button
+                type="button"
+                role="tab"
+                aria-selected={workspaceSection === 'financial'}
+                onClick={() => setWorkspaceSection('financial')}
+                className={`inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg text-xs font-semibold transition-colors whitespace-nowrap shrink-0 ${
+                  workspaceSection === 'financial'
+                    ? 'bg-blue-600 text-white'
+                    : 'text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800'
+                }`}
+              >
+                {plan === 'free' && <Lock className="w-3 h-3 opacity-75" aria-hidden="true" />}
+                <span>Financial (Pro)</span>
+              </button>
+              <button
+                type="button"
+                role="tab"
+                aria-selected={workspaceSection === 'business'}
+                onClick={() => setWorkspaceSection('business')}
+                className={`inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg text-xs font-semibold transition-colors whitespace-nowrap shrink-0 ${
+                  workspaceSection === 'business'
+                    ? 'bg-blue-600 text-white'
+                    : 'text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800'
+                }`}
+              >
+                {plan !== 'business' && <Lock className="w-3 h-3 opacity-75" aria-hidden="true" />}
+                <span>Business &amp; Smart Workspace</span>
+              </button>
+            </div>
+
+            {workspaceSection === 'calculator' && isBlocked && (
               <LimitBanner
                 plan={plan}
                 currency={currency}
@@ -986,64 +1192,169 @@ export default function App() {
               />
             )}
 
-            <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
-              <CalculatorPanel
-                expression={expression}
-                resultDisplay={resultDisplay}
-                preview={preview}
-                errorMessage={errorMessage}
-                isBlocked={isBlocked}
-                canUseScientific={canUseScientific}
-                isScientific={effectiveScientificMode}
-                angleUnit={angleUnit}
-                onToggleScientific={(enabled) => {
-                  setScientificMode(enabled);
-                  if (enabled && canUseScientific) {
-                    setShowGraph(true);
+            {workspaceSection === 'calculator' ? (
+              <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
+                <CalculatorPanel
+                  expression={expression}
+                  resultDisplay={resultDisplay}
+                  preview={preview}
+                  errorMessage={errorMessage}
+                  isBlocked={isBlocked}
+                  canUseScientific={canUseScientific}
+                  isScientific={effectiveScientificMode}
+                  angleUnit={angleUnit}
+                  launchPreset={launchPreset}
+                  explanation={lastExplanation}
+                  canExportPdf={canUseScientific}
+                  onDownloadPdf={() => {
+                    if (!canUseScientific) {
+                      openUpgradeModal('scientific_locked');
+                      return;
+                    }
+                    const exprText = expression.trim() || resultDisplay;
+                    downloadCalculationPdfReport({
+                      title: 'Calculation Report',
+                      expression: exprText,
+                      result: resultDisplay,
+                      explanation:
+                        lastExplanation ??
+                        buildCalculationExplanation({
+                          expression: exprText,
+                          resultFormatted: resultDisplay,
+                          angleUnit,
+                          detailLevel: 'detailed',
+                        }),
+                      accountEmail: authUser?.email,
+                      planName: PLANS[plan].name,
+                    });
+                  }}
+                  onToggleScientific={(enabled) => {
+                    setScientificMode(enabled);
+                    if (enabled && canUseScientific) {
+                      setShowGraph(true);
+                    }
+                  }}
+                  onToggleAngleUnit={() =>
+                    setAngleUnit((prev) => (prev === 'deg' ? 'rad' : 'deg'))
                   }
-                }}
-                onToggleAngleUnit={() =>
-                  setAngleUnit((prev) => (prev === 'deg' ? 'rad' : 'deg'))
-                }
-                onRequestScientificUpgrade={() =>
-                  openUpgradeModal('scientific_locked')
-                }
-                onExpressionChange={handleExpressionChange}
-                onDigitOrDot={handleDigitOrDot}
-                onOperator={handleOperator}
-                onPercent={handlePercent}
-                onToggleSign={handleToggleSign}
-                onScientificFunction={handleScientificFunction}
-                onScientificConstant={handleScientificConstant}
-                onExponent={handleExponent}
-                onParenthesis={handleParenthesis}
-                onBackspace={handleBackspace}
-                onClear={handleClear}
-                onEvaluate={handleEvaluate}
-              />
-
-              <div className="lg:col-span-5 min-w-0 space-y-6">
-                {effectiveGraphOpen && (
-                  <GraphPanel
-                    expression={graphExpression}
-                    onExpressionChange={(nextExpr) => {
-                      setGraphExpression(nextExpr);
-                      setGraphSyncedFromCalculator(false);
-                    }}
-                    angleUnit={graphAngleUnit}
-                    onAngleUnitChange={setGraphAngleUnit}
-                    syncedFromCalculator={graphSyncedFromCalculator}
-                    onClose={() => setShowGraph(false)}
-                  />
-                )}
-
-                <HistoryPanel
-                  items={history}
-                  onRecall={handleRecallHistory}
-                  onClear={handleClearHistory}
+                  onRequestScientificUpgrade={() =>
+                    openUpgradeModal('scientific_locked')
+                  }
+                  onExpressionChange={handleExpressionChange}
+                  onDigitOrDot={handleDigitOrDot}
+                  onOperator={handleOperator}
+                  onPercent={handlePercent}
+                  onToggleSign={handleToggleSign}
+                  onScientificFunction={handleScientificFunction}
+                  onScientificConstant={handleScientificConstant}
+                  onExponent={handleExponent}
+                  onParenthesis={handleParenthesis}
+                  onBackspace={handleBackspace}
+                  onClear={handleClear}
+                  onEvaluate={handleEvaluate}
+                  onUseConvertedValue={(val) => {
+                    setErrorMessage(null);
+                    setJustEvaluated(false);
+                    setLastExplanation(null);
+                    setExpression(val);
+                  }}
                 />
+
+                <div className="lg:col-span-5 min-w-0 space-y-6">
+                  {effectiveGraphOpen && (
+                    <GraphPanel
+                      expression={graphExpression}
+                      onExpressionChange={(nextExpr) => {
+                        setGraphExpression(nextExpr);
+                        setGraphSyncedFromCalculator(false);
+                      }}
+                      angleUnit={graphAngleUnit}
+                      onAngleUnitChange={setGraphAngleUnit}
+                      syncedFromCalculator={graphSyncedFromCalculator}
+                      onClose={() => setShowGraph(false)}
+                    />
+                  )}
+
+                  <HistoryPanel
+                    items={history}
+                    historyLimit={PLANS[plan].historyLimit}
+                    canDownloadPdf={canUseScientific}
+                    onRecall={handleRecallHistory}
+                    onDownloadItemPdf={(item) => {
+                      if (!canUseScientific) {
+                        openUpgradeModal('scientific_locked');
+                        return;
+                      }
+                      downloadCalculationPdfReport({
+                        title: 'Saved Calculation Report',
+                        expression: item.expression,
+                        result: item.result,
+                        explanation: buildCalculationExplanation({
+                          expression: item.expression,
+                          resultFormatted: item.result,
+                          angleUnit,
+                          detailLevel: 'detailed',
+                        }),
+                        accountEmail: authUser?.email,
+                        planName: PLANS[plan].name,
+                      });
+                    }}
+                    onClear={handleClearHistory}
+                  />
+                </div>
               </div>
-            </div>
+            ) : workspaceSection === 'financial' ? (
+              <FinancialSuitePanel
+                plan={plan}
+                currency={currency}
+                authUser={authUser}
+                initialToolId={selectedFinancialTool}
+                onRequestUpgrade={() => openUpgradeModal('manual')}
+                onOpenAuth={() => openAuthModal('login')}
+                onSavedCalculation={(record) => {
+                  setHistory((prev) =>
+                    capHistoryForPlan(
+                      [
+                        {
+                          id: record.id,
+                          expression: record.expression,
+                          result: record.result,
+                          timestamp: formatHistoryTime(record.createdAt),
+                        },
+                        ...prev,
+                      ],
+                      plan
+                    )
+                  );
+                }}
+              />
+            ) : (
+              <BusinessSuitePanel
+                plan={plan}
+                currency={currency}
+                authUser={authUser}
+                initialSubView={selectedBusinessSubView}
+                initialToolId={selectedBusinessTool}
+                onRequestUpgrade={() => openUpgradeModal('manual')}
+                onOpenAuth={() => openAuthModal('login')}
+                onSavedCalculation={(record) => {
+                  setHistory((prev) =>
+                    capHistoryForPlan(
+                      [
+                        {
+                          id: record.id,
+                          expression: record.expression,
+                          result: record.result,
+                          timestamp: formatHistoryTime(record.createdAt),
+                        },
+                        ...prev,
+                      ],
+                      plan
+                    )
+                  );
+                }}
+              />
+            )}
           </section>
         ) : activeTab === 'plans' ? (
           <PlansView
@@ -1080,6 +1391,15 @@ export default function App() {
             onLogout={handleLogout}
             onRefresh={loadDashboard}
             onOpenPlans={() => setActiveTab('plans')}
+            onOpenFinancialSuite={() =>
+              handleLaunchCalculator({ workspaceSection: 'financial' })
+            }
+            onOpenBusinessWorkspace={() =>
+              handleLaunchCalculator({
+                workspaceSection: 'business',
+                businessSubView: 'workspace',
+              })
+            }
             onManagePaystackBilling={handleManagePaystackBilling}
             onCancelSubscription={handleCancelSubscription}
             isManagingBilling={isManagingBilling}
@@ -1087,7 +1407,13 @@ export default function App() {
         )}
       </main>
 
-      <Footer currency={currency} onOpenPlans={() => setActiveTab('plans')} />
+      <Footer
+        currency={currency}
+        isDark={isDark}
+        onToggleTheme={() => setIsDark((prev) => !prev)}
+        onSelectTab={handleSelectTab}
+        onOpenPlans={() => handleSelectTab('plans')}
+      />
 
       <UpgradeModal
         isOpen={modalOpen}

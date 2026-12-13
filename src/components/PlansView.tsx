@@ -51,6 +51,7 @@ export function PlansView({
   const orderedPlans: PlanId[] = ['free', 'pro', 'business'];
   const paystackConfigured = Boolean(runtimeConfig?.configured);
   const paystackMode = runtimeConfig?.mode ?? 'unconfigured';
+  const freePrice = PLANS.free.prices[currency].label;
   const proPrice = PLANS.pro.prices[currency].label;
   const bizPrice = PLANS.business.prices[currency].label;
 
@@ -66,10 +67,9 @@ export function PlansView({
           <h1 className="text-2xl font-bold tracking-tight text-slate-900 dark:text-white">
             Monthly Subscription Plans
           </h1>
-          <p className="text-sm text-slate-600 dark:text-slate-400 max-w-xl">
-            Free includes 5 calculations, Pro ({proPrice}/month) includes 100
-            calculations, and Business ({bizPrice}/month) includes unlimited
-            calculations.
+          <p className="text-sm text-slate-600 dark:text-slate-400 max-w-2xl">
+            Compare Free ({freePrice}/month), Pro ({proPrice}/month), and Business ({bizPrice}/month).
+            Monthly billing only in NGN (₦) or USD ($).
           </p>
         </div>
         <div className="flex flex-wrap items-center gap-2 shrink-0">
@@ -146,7 +146,7 @@ export function PlansView({
         </div>
       )}
 
-      <div className="grid grid-cols-1 md:grid-cols-3 gap-6 items-stretch">
+      <div className="grid grid-cols-1 lg:grid-cols-3 gap-6 items-stretch">
         {orderedPlans.map((planId) => {
           const plan = PLANS[planId];
           const isActive = currentPlan === planId;
@@ -155,6 +155,7 @@ export function PlansView({
           const priceLabel = plan.prices[currency].label;
           const planMissingCode =
             planId !== 'free' && paystackConfigured && !isPlanCodeReady(planId);
+          const featureItems = plan.featureItems(currency, priceLabel);
 
           const cardBorderClass = isActive
             ? isFeaturedPro
@@ -167,7 +168,7 @@ export function PlansView({
           let buttonLabel = '';
           let buttonClass = '';
           if (isActive) {
-            buttonLabel = `Active on ${plan.id === 'free' ? 'Free' : plan.id === 'pro' ? 'Pro' : 'Business'}`;
+            buttonLabel = `Active on ${plan.name}`;
             buttonClass =
               'bg-slate-100 dark:bg-slate-800 text-slate-500 dark:text-slate-400 cursor-default';
           } else if (planId === 'pro') {
@@ -175,14 +176,14 @@ export function PlansView({
               ? 'Connecting...'
               : planMissingCode
                 ? `${currency} Plan Unavailable`
-                : `Subscribe (${priceLabel}/mo)`;
+                : `Subscribe to Pro (${priceLabel}/mo)`;
             buttonClass = 'bg-blue-600 hover:bg-blue-700 text-white';
           } else if (planId === 'business') {
             buttonLabel = isSubmittingThis
               ? 'Connecting...'
               : planMissingCode
                 ? `${currency} Plan Unavailable`
-                : `Subscribe (${priceLabel}/mo)`;
+                : `Subscribe to Business (${priceLabel}/mo)`;
             buttonClass =
               'bg-slate-900 dark:bg-white hover:bg-slate-800 dark:hover:bg-slate-100 text-white dark:text-slate-900';
           } else {
@@ -203,16 +204,22 @@ export function PlansView({
               className={`min-w-0 bg-white dark:bg-slate-900 rounded-xl p-5 sm:p-6 flex flex-col justify-between gap-6 border ${cardBorderClass}`}
             >
               <div className="space-y-5">
-                <div className="space-y-1">
+                <div className="space-y-1.5">
                   <div className="flex items-center justify-between gap-2 text-xs text-slate-500 dark:text-slate-400">
                     <span>{plan.kicker}</span>
-                    {isActive && (
-                      <span className="font-medium text-slate-900 dark:text-white">
+                    {isActive ? (
+                      <span className="font-semibold text-slate-900 dark:text-white">
                         Active
                       </span>
+                    ) : (
+                      isFeaturedPro && (
+                        <span className="font-semibold text-blue-600 dark:text-blue-400">
+                          Recommended
+                        </span>
+                      )
                     )}
                   </div>
-                  <h2 className="text-lg font-bold text-slate-900 dark:text-white">
+                  <h2 className="text-xl font-bold tracking-tight text-slate-900 dark:text-white">
                     {plan.name}
                   </h2>
                   <p className="text-xs text-slate-600 dark:text-slate-400 leading-relaxed">
@@ -229,14 +236,37 @@ export function PlansView({
                   </span>
                 </div>
 
-                <ul className="space-y-2.5 text-xs text-slate-700 dark:text-slate-300">
-                  {plan.features(currency, priceLabel).map((feature) => (
-                    <li key={feature} className="flex items-start gap-2.5">
-                      <Check
-                        className="w-4 h-4 text-blue-600 dark:text-blue-400 shrink-0 mt-0.5"
-                        aria-hidden="true"
-                      />
-                      <span>{feature}</span>
+                <ul className="space-y-3 text-xs text-slate-700 dark:text-slate-300">
+                  {featureItems.map((item) => (
+                    <li key={item.label} className="space-y-1.5">
+                      <div className="flex items-start gap-2.5">
+                        <Check
+                          className="w-4 h-4 text-blue-600 dark:text-blue-400 shrink-0 mt-0.5"
+                          aria-hidden="true"
+                        />
+                        <span
+                          className={
+                            item.subItems
+                              ? 'font-semibold text-slate-900 dark:text-white'
+                              : undefined
+                          }
+                        >
+                          {item.label}
+                        </span>
+                      </div>
+                      {item.subItems && item.subItems.length > 0 && (
+                        <ul className="pl-6 space-y-1 text-[11px] text-slate-600 dark:text-slate-400">
+                          {item.subItems.map((sub) => (
+                            <li key={sub} className="flex items-start gap-2">
+                              <span
+                                aria-hidden="true"
+                                className="mt-1.5 w-1 h-1 rounded-full bg-slate-400 dark:bg-slate-500 shrink-0"
+                              />
+                              <span>{sub}</span>
+                            </li>
+                          ))}
+                        </ul>
+                      )}
                     </li>
                   ))}
                 </ul>

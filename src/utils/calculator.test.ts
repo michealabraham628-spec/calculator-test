@@ -16,6 +16,8 @@ import {
   usesScientificFeatures,
 } from './calculator';
 import {
+  PLANS,
+  capHistoryForPlan,
   getPlanStatusSummary,
   getRemainingCalculations,
   isPlanLimitReached,
@@ -99,7 +101,30 @@ test('expression editing helpers behave cleanly', () => {
   assert.equal(toggleSign('-(50%)', '0', false), '50%');
 });
 
-test('plan quotas and status summaries compute accurately', () => {
+test('plan quotas, prices, history caps, and status summaries compute accurately', () => {
+  assert.equal(PLANS.free.name, 'Free');
+  assert.equal(PLANS.pro.name, 'Pro');
+  assert.equal(PLANS.business.name, 'Business');
+  assert.equal(PLANS.free.prices.NGN.label, '₦0');
+  assert.equal(PLANS.free.prices.USD.label, '$0');
+  assert.equal(PLANS.pro.prices.NGN.label, '₦2,000');
+  assert.equal(PLANS.pro.prices.USD.label, '$2');
+  assert.equal(PLANS.business.prices.NGN.label, '₦5,000');
+  assert.equal(PLANS.business.prices.USD.label, '$5');
+  assert.equal(PLANS.free.historyLimit, 10);
+  assert.equal(PLANS.pro.historyLimit, null);
+  assert.equal(PLANS.business.historyLimit, null);
+
+  const sampleHistory = Array.from({ length: 14 }, (_, idx) => ({
+    id: String(idx),
+    expression: `${idx} + 1`,
+    result: String(idx + 1),
+    timestamp: '12:00 PM',
+  }));
+  assert.equal(capHistoryForPlan(sampleHistory, 'free').length, 10);
+  assert.equal(capHistoryForPlan(sampleHistory, 'pro').length, 14);
+  assert.equal(capHistoryForPlan(sampleHistory, 'business').length, 14);
+
   assert.equal(getRemainingCalculations('free', 0), 5);
   assert.equal(getRemainingCalculations('free', 5), 0);
   assert.equal(isPlanLimitReached('free', 4), false);
@@ -109,23 +134,23 @@ test('plan quotas and status summaries compute accurately', () => {
   assert.equal(isPlanLimitReached('business', 500), false);
   assert.equal(
     getPlanStatusSummary('free', 2),
-    'Free plan · 3 of 5 calculations left'
+    'Free · 3 of 5 calculations left'
   );
   assert.equal(
     getPlanStatusSummary('pro', 0, 'USD'),
-    'Pro Plan ($2/month) · 100 of 100 calculations left'
+    'Pro ($2/month) · 100 of 100 calculations left'
   );
   assert.equal(
     getPlanStatusSummary('pro', 0, 'NGN'),
-    'Pro Plan (₦2,000/month) · 100 of 100 calculations left'
+    'Pro (₦2,000/month) · 100 of 100 calculations left'
   );
   assert.equal(
     getPlanStatusSummary('business', 42, 'USD'),
-    'Business Plan ($5/month) · Unlimited calculations'
+    'Business ($5/month) · Unlimited calculations'
   );
   assert.equal(
     getPlanStatusSummary('business', 42, 'NGN'),
-    'Business Plan (₦5,000/month) · Unlimited calculations'
+    'Business (₦5,000/month) · Unlimited calculations'
   );
 });
 
