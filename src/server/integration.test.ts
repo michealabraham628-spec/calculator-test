@@ -22,16 +22,26 @@ function createMockTestServer(options: {
     const bodyText = typeof init?.body === 'string' ? init.body : '';
     const parsedBody = bodyText ? (JSON.parse(bodyText) as Record<string, unknown>) : {};
 
-    // Supabase Auth mocks
+    // Supabase Auth mocks (email confirmation disabled)
     if (url.includes('/auth/v1/signup')) {
       const email = String(parsedBody.email).toLowerCase();
       const password = String(parsedBody.password);
       const id = `usr_${idCounter++}`;
       const fullName = String((parsedBody.data as Record<string, unknown>)?.full_name ?? '');
-      usersByEmail.set(email, { id, email, password, confirmed: false, fullName });
+      usersByEmail.set(email, { id, email, password, confirmed: true, fullName });
+      const accessToken = `tok_${id}_signup_${Date.now()}`;
+      const refreshToken = `ref_${id}`;
+      tokensToEmail.set(accessToken, email);
       return new Response(
         JSON.stringify({
-          user: { id, email, user_metadata: { full_name: fullName } },
+          access_token: accessToken,
+          refresh_token: refreshToken,
+          expires_in: 3600,
+          user: {
+            id,
+            email,
+            user_metadata: { full_name: fullName },
+          },
         }),
         { status: 200, headers: { 'Content-Type': 'application/json' } }
       );
@@ -331,7 +341,7 @@ test('enforces authentication, email verification, password reset, and server-si
 
   const srv = await startEphemeral(app);
   try {
-    // 1. Register returns email verification requirement
+    // 1. Register immediately signs user in and sets auth cookies (no email verification needed)
     const regRes = await fetch(`${srv.baseUrl}/api/auth/register`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json', 'cf-ipcountry': 'NG' },
@@ -342,19 +352,29 @@ test('enforces authentication, email verification, password reset, and server-si
       }),
     });
     assert.equal(regRes.status, 201);
-    const regJson = (await regRes.json()) as { requiresEmailVerification: boolean };
-    assert.equal(regJson.requiresEmailVerification, true);
+    const regJson = (await regRes.json()) as { authenticated: boolean; user: { email: string } };
+    assert.equal(regJson.authenticated, true);
+    assert.equal(regJson.user.email, 'alice@example.com');
+    const regCookie = extractCookies(regRes);
+    assert.ok(regCookie.includes('numera_at='));
+    assert.ok(regCookie.includes('numera_rt='));
 
-    // 2. Unverified login is rejected cleanly
-    const unverifiedLogin = await fetch(`${srv.baseUrl}/api/auth/login`, {
+    // 2. Newly registered user can access Dashboard immediately
+    const initialDashRes = await fetch(`${srv.baseUrl}/api/dashboard`, {
+      headers: { Cookie: regCookie },
+    });
+    assert.equal(initialDashRes.status, 200);
+    const initialDashJson = (await initialDashRes.json()) as { effectivePlan: string };
+    assert.equal(initialDashJson.effectivePlan, 'free');
+
+    // 3. Invalid login is rejected with 401 and valid login signs user in cleanly
+    const badLogin = await fetch(`${srv.baseUrl}/api/auth/login`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ email: 'alice@example.com', password: 'Password123!' }),
+      body: JSON.stringify({ email: 'alice@example.com', password: 'WrongPassword!' }),
     });
-    assert.equal(unverifiedLogin.status, 403);
+    assert.equal(badLogin.status, 401);
 
-    // 3. Confirm user email and login
-    usersByEmail.get('alice@example.com')!.confirmed = true;
     const loginRes = await fetch(`${srv.baseUrl}/api/auth/login`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json', 'cf-ipcountry': 'NG' },

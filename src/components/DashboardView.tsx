@@ -169,8 +169,6 @@ export function DashboardView({
           <p className="text-xs text-slate-600 dark:text-slate-400">
             {authUser.fullName ? `${authUser.fullName} · ` : ''}
             {authUser.email}
-            {' · '}
-            {authUser.emailVerified ? 'Email verified' : 'Verification pending'}
             {paystackMode === 'test' ? ' · Paystack Test Mode' : ''}
           </p>
         </div>

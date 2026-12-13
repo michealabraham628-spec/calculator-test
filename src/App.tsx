@@ -379,7 +379,7 @@ export default function App() {
             } else {
               setStatusNotice({
                 tone: 'success',
-                message: 'Email verified and signed in.',
+                message: 'Signed in successfully.',
               });
             }
           }
@@ -388,7 +388,7 @@ export default function App() {
             setStatusNotice({
               tone: 'error',
               message:
-                err instanceof Error ? err.message : 'Unable to verify authentication link.',
+                err instanceof Error ? err.message : 'Unable to complete authentication link.',
             });
           }
         } finally {
@@ -411,7 +411,7 @@ export default function App() {
             } else {
               setStatusNotice({
                 tone: 'success',
-                message: 'Email verified and signed in.',
+                message: 'Signed in successfully.',
               });
             }
           }
@@ -420,20 +420,12 @@ export default function App() {
             setStatusNotice({
               tone: 'error',
               message:
-                err instanceof Error ? err.message : 'Verification link is invalid or expired.',
+                err instanceof Error ? err.message : 'Authentication link is invalid or expired.',
             });
           }
         } finally {
           window.history.replaceState({}, '', window.location.pathname);
         }
-      } else if (authFlag === 'verified') {
-        setStatusNotice({
-          tone: 'success',
-          message: 'Email verified. Sign in to access your account.',
-        });
-        setAuthModalMode('login');
-        setAuthModalOpen(true);
-        window.history.replaceState({}, '', window.location.pathname);
       }
 
       const sess = await syncSessionAndDashboard();
@@ -864,7 +856,10 @@ export default function App() {
     });
   };
 
-  const handleAuthenticated = async (user: AuthUser) => {
+  const handleAuthenticated = async (
+    user: AuthUser,
+    options?: { isNewRegistration?: boolean }
+  ) => {
     setAuthUser(user);
     await syncSessionAndDashboard();
     if (pendingPaystackRef) {
@@ -877,6 +872,15 @@ export default function App() {
       const targetPlan = pendingUpgradePlan;
       setPendingUpgradePlan(null);
       await startPaystackCheckout(targetPlan);
+      return;
+    }
+    if (options?.isNewRegistration) {
+      setActiveTab('dashboard');
+      setStatusNotice({
+        tone: 'success',
+        message: 'Account created. Welcome to your dashboard.',
+      });
+      await loadDashboard();
       return;
     }
     if (activeTab === 'dashboard') {

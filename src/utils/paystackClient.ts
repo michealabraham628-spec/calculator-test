@@ -194,7 +194,6 @@ export async function registerAccount(params: {
   fullName?: string;
 }): Promise<{
   authenticated: boolean;
-  requiresEmailVerification: boolean;
   user: AuthUser;
   message?: string;
 }> {
@@ -216,13 +215,6 @@ export async function loginAccount(params: {
   return apiRequest('/api/auth/login', {
     method: 'POST',
     body: JSON.stringify(params),
-  });
-}
-
-export async function resendVerificationEmail(email: string): Promise<{ message: string }> {
-  return apiRequest('/api/auth/resend-verification', {
-    method: 'POST',
-    body: JSON.stringify({ email }),
   });
 }
 

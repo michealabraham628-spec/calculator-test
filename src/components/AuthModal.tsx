@@ -3,7 +3,6 @@ import { X } from 'lucide-react';
 import {
   loginAccount,
   registerAccount,
-  resendVerificationEmail,
   resetAccountPassword,
   sendForgotPasswordEmail,
   type AuthUser,
@@ -17,7 +16,7 @@ interface AuthModalProps {
   initialMode: AuthModalMode;
   subtitle?: string;
   onClose: () => void;
-  onAuthenticated: (user: AuthUser) => void;
+  onAuthenticated: (user: AuthUser, options?: { isNewRegistration?: boolean }) => void;
 }
 
 export function AuthModal({
@@ -35,16 +34,12 @@ export function AuthModal({
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [infoMessage, setInfoMessage] = useState<string | null>(null);
-  const [needsVerificationEmail, setNeedsVerificationEmail] = useState<string | null>(
-    null
-  );
 
   useEffect(() => {
     if (!isOpen) return;
     setMode(initialMode);
     setError(null);
     setInfoMessage(null);
-    setNeedsVerificationEmail(null);
     setPassword('');
     setConfirmPassword('');
   }, [isOpen, initialMode]);
@@ -80,24 +75,6 @@ export function AuthModal({
         : mode === 'forgot'
           ? 'Enter your email to receive a password recovery link.'
           : 'Enter a new password for your Numera account.');
-
-  const handleResend = async () => {
-    const targetEmail = (needsVerificationEmail || email).trim();
-    if (!isValidBillingEmail(targetEmail)) {
-      setError('Enter a valid email address first.');
-      return;
-    }
-    setLoading(true);
-    setError(null);
-    try {
-      const res = await resendVerificationEmail(targetEmail);
-      setInfoMessage(res.message);
-    } catch (err) {
-      setError(err instanceof Error ? err.message : 'Unable to resend verification.');
-    } finally {
-      setLoading(false);
-    }
-  };
 
   const handleSubmit = async (e: FormEvent) => {
     e.preventDefault();
@@ -162,17 +139,8 @@ export function AuthModal({
           password,
           fullName: fullName.trim() || undefined,
         });
-        if (res.authenticated) {
-          onAuthenticated(res.user);
-          onClose();
-        } else {
-          setNeedsVerificationEmail(cleanEmail);
-          setInfoMessage(
-            res.message ||
-              'Account created. Check your inbox and verify your email before signing in.'
-          );
-          setMode('login');
-        }
+        onAuthenticated(res.user, { isNewRegistration: true });
+        onClose();
       } catch (err) {
         setError(err instanceof Error ? err.message : 'Unable to create account.');
       } finally {
@@ -187,11 +155,7 @@ export function AuthModal({
       onAuthenticated(res.user);
       onClose();
     } catch (err) {
-      const authErr = err as Error & { needsVerification?: boolean };
-      setError(authErr.message || 'Sign in failed.');
-      if (authErr.needsVerification) {
-        setNeedsVerificationEmail(cleanEmail);
-      }
+      setError(err instanceof Error ? err.message : 'Sign in failed.');
     } finally {
       setLoading(false);
     }
@@ -363,38 +327,18 @@ export function AuthModal({
           {error && (
             <div
               role="alert"
-              className="rounded-lg border border-rose-200 dark:border-rose-900/60 bg-rose-50/70 dark:bg-rose-950/30 px-3 py-2 text-xs text-rose-700 dark:text-rose-300 space-y-1"
+              className="rounded-lg border border-rose-200 dark:border-rose-900/60 bg-rose-50/70 dark:bg-rose-950/30 px-3 py-2 text-xs text-rose-700 dark:text-rose-300"
             >
               <p>{error}</p>
-              {needsVerificationEmail && (
-                <button
-                  type="button"
-                  onClick={handleResend}
-                  disabled={loading}
-                  className="font-medium underline hover:no-underline"
-                >
-                  Resend verification email
-                </button>
-              )}
             </div>
           )}
 
           {infoMessage && (
             <div
               role="status"
-              className="rounded-lg border border-emerald-200 dark:border-emerald-900/60 bg-emerald-50/70 dark:bg-emerald-950/30 px-3 py-2 text-xs text-emerald-700 dark:text-emerald-300 space-y-1"
+              className="rounded-lg border border-emerald-200 dark:border-emerald-900/60 bg-emerald-50/70 dark:bg-emerald-950/30 px-3 py-2 text-xs text-emerald-700 dark:text-emerald-300"
             >
               <p>{infoMessage}</p>
-              {needsVerificationEmail && (
-                <button
-                  type="button"
-                  onClick={handleResend}
-                  disabled={loading}
-                  className="font-medium underline hover:no-underline"
-                >
-                  Resend verification email
-                </button>
-              )}
             </div>
           )}
 

@@ -420,24 +420,31 @@ export function createNumeraApp(deps: ServerDependencies = {}): {
 
     const cleanName =
       typeof fullName === 'string' ? fullName.trim().slice(0, 80) : undefined;
-    const redirectOrigin = getRequestOrigin(req);
+    const normalizedEmail = normalizeEmail(email);
 
     try {
       const outcome = await authClient.signUp({
-        email: normalizeEmail(email),
+        email: normalizedEmail,
         password: password as string,
         fullName: cleanName,
-        emailRedirectTo: `${redirectOrigin}/?auth=verified`,
       });
+
+      const session =
+        outcome.session ??
+        (await authClient.signInWithPassword({
+          email: normalizedEmail,
+          password: password as string,
+        }));
 
       const detected = detectCountryAndCurrency(req.headers);
       const nowIso = new Date().toISOString();
-      if (outcome.user.id) {
+      const activeUser = session.user.id ? session.user : outcome.user;
+      if (activeUser.id) {
         await dataStore
           .upsertProfile({
-            id: outcome.user.id,
-            email: outcome.user.email,
-            fullName: cleanName || outcome.user.fullName,
+            id: activeUser.id,
+            email: activeUser.email,
+            fullName: cleanName || activeUser.fullName,
             preferredCurrency: detected.currency,
             detectedCountry: detected.countryCode,
             createdAt: nowIso,
@@ -448,22 +455,10 @@ export function createNumeraApp(deps: ServerDependencies = {}): {
           });
       }
 
-      if (outcome.session && !outcome.requiresEmailVerification) {
-        setAuthCookies(req, res, outcome.session);
-        res.status(201).json({
-          authenticated: true,
-          requiresEmailVerification: false,
-          user: outcome.user,
-        });
-        return;
-      }
-
+      setAuthCookies(req, res, session);
       res.status(201).json({
-        authenticated: false,
-        requiresEmailVerification: true,
-        user: outcome.user,
-        message:
-          'Account created. Check your email inbox and click the verification link before signing in.',
+        authenticated: true,
+        user: activeUser,
       });
     } catch (err) {
       if (err instanceof SupabaseAuthError) {
@@ -513,49 +508,12 @@ export function createNumeraApp(deps: ServerDependencies = {}): {
       });
     } catch (err) {
       if (err instanceof SupabaseAuthError) {
-        const lower = err.message.toLowerCase();
-        const needsVerification =
-          lower.includes('email not confirmed') || err.code === 'email_not_confirmed';
-        res.status(needsVerification ? 403 : 401).json({
-          error: needsVerification
-            ? 'Please verify your email address before signing in.'
-            : err.message,
-          needsVerification,
+        res.status(401).json({
+          error: err.message,
         });
         return;
       }
       res.status(502).json({ error: 'Unable to sign in right now.' });
-    }
-  });
-
-  app.post('/api/auth/resend-verification', async (req: Request, res: Response) => {
-    if (!authClient) {
-      res.status(503).json({ error: 'Authentication service is not configured.' });
-      return;
-    }
-
-    const body = typeof req.body === 'object' && req.body !== null ? req.body : {};
-    const { email } = body as { email?: unknown };
-    if (typeof email !== 'string' || !isValidEmail(email)) {
-      res.status(400).json({ error: 'Enter a valid email address.' });
-      return;
-    }
-
-    try {
-      await authClient.resendVerification({
-        email: normalizeEmail(email),
-        emailRedirectTo: `${getRequestOrigin(req)}/?auth=verified`,
-      });
-      res.json({
-        sent: true,
-        message: 'Verification email sent. Check your inbox and spam folder.',
-      });
-    } catch (err) {
-      if (err instanceof SupabaseAuthError) {
-        res.status(400).json({ error: err.message });
-        return;
-      }
-      res.status(502).json({ error: 'Unable to resend verification email right now.' });
     }
   });
 
@@ -640,7 +598,7 @@ export function createNumeraApp(deps: ServerDependencies = {}): {
         return;
       }
 
-      res.status(400).json({ error: 'Invalid verification or recovery tokens.' });
+      res.status(400).json({ error: 'Invalid recovery or authentication tokens.' });
     } catch (err) {
       if (err instanceof SupabaseAuthError) {
         res.status(400).json({ error: err.message });

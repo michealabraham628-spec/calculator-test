@@ -210,7 +210,7 @@ export class SupabaseAuthClient {
           expiresIn: typeof payload.expires_in === 'number' ? payload.expires_in : 3600,
           user,
         },
-        requiresEmailVerification: !user.emailVerified,
+        requiresEmailVerification: false,
       };
     }
 
@@ -291,20 +291,6 @@ export class SupabaseAuthClient {
       throw new SupabaseAuthError('Invalid user session.', 401);
     }
     return user;
-  }
-
-  async resendVerification(params: {
-    email: string;
-    emailRedirectTo?: string;
-  }): Promise<void> {
-    await this.request('/resend', {
-      method: 'POST',
-      body: {
-        type: 'signup',
-        email: params.email.trim().toLowerCase(),
-        ...(params.emailRedirectTo ? { redirect_to: params.emailRedirectTo } : {}),
-      },
-    });
   }
 
   async sendPasswordReset(params: {

@@ -43,6 +43,36 @@ function createMockDependencies() {
     const bodyText = typeof init?.body === 'string' ? init.body : '';
     const parsedBody = bodyText ? (JSON.parse(bodyText) as Record<string, unknown>) : {};
 
+    if (url.includes('/auth/v1/signup')) {
+      const email = String(parsedBody.email).toLowerCase();
+      const password = String(parsedBody.password);
+      const fullName = String((parsedBody.data as Record<string, unknown>)?.full_name ?? '');
+      const id = `usr_reg_${usersByEmail.size + 1}`;
+      usersByEmail.set(email, { id, email, password, fullName });
+
+      if (email === 'fallback@example.com') {
+        return new Response(
+          JSON.stringify({
+            user: { id, email, user_metadata: { full_name: fullName } },
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } }
+        );
+      }
+
+      const accessToken = `tok_${id}`;
+      const refreshToken = `ref_${id}`;
+      tokensToEmail.set(accessToken, email);
+      return new Response(
+        JSON.stringify({
+          access_token: accessToken,
+          refresh_token: refreshToken,
+          expires_in: 3600,
+          user: { id, email, user_metadata: { full_name: fullName } },
+        }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } }
+      );
+    }
+
     if (url.includes('/auth/v1/token?grant_type=password')) {
       const email = String(parsedBody.email).toLowerCase();
       const password = String(parsedBody.password);
@@ -348,3 +378,79 @@ test('Netlify handler preserves raw and base64 Paystack webhook bodies for HMAC-
   assert.equal(sub?.planId, 'pro');
   assert.equal(sub?.status, 'active');
 });
+
+test('Netlify handler signs users in immediately on registration without email verification', async () => {
+  const deps = createMockDependencies();
+  const handler = createNetlifyApiHandler({
+    env: deps.env,
+    dataStore: deps.dataStore,
+    authClient: deps.authClient,
+    fetchImpl: deps.mockFetch,
+  });
+
+  // Case A: Supabase returns session tokens directly on signup
+  const regRes = await handler({
+    httpMethod: 'POST',
+    path: '/api/auth/register',
+    headers: {
+      host: 'numeracal.netlify.app',
+      origin: 'https://numeracal.netlify.app',
+      'x-forwarded-proto': 'https',
+      'content-type': 'application/json',
+      'x-requested-with': 'Numera',
+    },
+    body: JSON.stringify({
+      email: 'newuser@example.com',
+      password: 'Password123!',
+      fullName: 'New User',
+    }),
+  });
+
+  assert.equal(regRes.statusCode, 201);
+  const regBody = JSON.parse(regRes.body);
+  assert.equal(regBody.authenticated, true);
+  assert.equal(regBody.user.email, 'newuser@example.com');
+
+  const regCookies = regRes.multiValueHeaders?.['set-cookie'] ?? [];
+  assert.ok(regCookies.some((c) => c.startsWith('numera_at=')));
+  assert.ok(regCookies.some((c) => c.startsWith('numera_rt=')));
+
+  const dashRes = await handler({
+    httpMethod: 'GET',
+    path: '/api/dashboard',
+    headers: {
+      host: 'numeracal.netlify.app',
+      'x-forwarded-proto': 'https',
+      cookie: extractCookieHeader(regCookies, regRes.headers?.['set-cookie']),
+    },
+  });
+  assert.equal(dashRes.statusCode, 200);
+  const dashBody = JSON.parse(dashRes.body);
+  assert.equal(dashBody.effectivePlan, 'free');
+
+  // Case B: Supabase omits session tokens on signup -> server signs in immediately
+  const fallbackRes = await handler({
+    httpMethod: 'POST',
+    path: '/api/auth/register',
+    headers: {
+      host: 'numeracal.netlify.app',
+      origin: 'https://numeracal.netlify.app',
+      'x-forwarded-proto': 'https',
+      'content-type': 'application/json',
+      'x-requested-with': 'Numera',
+    },
+    body: JSON.stringify({
+      email: 'fallback@example.com',
+      password: 'Password123!',
+      fullName: 'Fallback User',
+    }),
+  });
+
+  assert.equal(fallbackRes.statusCode, 201);
+  const fallbackBody = JSON.parse(fallbackRes.body);
+  assert.equal(fallbackBody.authenticated, true);
+  assert.equal(fallbackBody.user.email, 'fallback@example.com');
+  const fallbackCookies = fallbackRes.multiValueHeaders?.['set-cookie'] ?? [];
+  assert.ok(fallbackCookies.some((c) => c.startsWith('numera_at=')));
+});
+
