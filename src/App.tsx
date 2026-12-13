@@ -932,6 +932,8 @@ export default function App() {
 
         {activeTab === 'calculator' ? (
           <section className="space-y-3 sm:space-y-4 min-w-0">
+            <AdBanner placement="calculator" isEligible={canShowCalculatorAds} />
+
             <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
               <div className="min-w-0">
                 <h1 className="text-xl font-bold tracking-tight text-slate-900 dark:text-white">
@@ -1038,8 +1040,6 @@ export default function App() {
                 />
               </div>
             </div>
-
-            <AdBanner placement="calculator" isEligible={canShowCalculatorAds} />
           </section>
         ) : activeTab === 'plans' ? (
           <PlansView
@@ -1065,6 +1065,7 @@ export default function App() {
             dashboard={dashboardData}
             isLoading={dashboardLoading}
             showAdBanner={canShowDashboardAds}
+            showGateAdBanner={canShowCalculatorAds}
             currency={currency}
             paystackConfigured={Boolean(runtimeConfig?.configured)}
             paystackMode={runtimeConfig?.mode ?? 'unconfigured'}

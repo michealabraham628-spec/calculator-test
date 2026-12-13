@@ -13,8 +13,8 @@ import {
 
 test('normalizes Supabase URLs (stripping /rest/v1) and blocks private/non-https targets', () => {
   assert.equal(
-    normalizeSupabaseBaseUrl('https://fmpvbrsldwjtpdpqihzk.supabase.co/rest/v1/'),
-    'https://fmpvbrsldwjtpdpqihzk.supabase.co'
+    normalizeSupabaseBaseUrl('https://demo.supabase.co/rest/v1/'),
+    'https://demo.supabase.co'
   );
   assert.equal(isAllowedSupabaseUrl('https://xyzproject.supabase.co/rest/v1/'), true);
   assert.equal(isAllowedSupabaseUrl('http://xyzproject.supabase.co'), false);

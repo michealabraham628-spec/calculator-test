@@ -20,6 +20,7 @@ interface DashboardViewProps {
   dashboard: DashboardResponse | null;
   isLoading: boolean;
   showAdBanner: boolean;
+  showGateAdBanner: boolean;
   currency: SupportedCurrency;
   paystackConfigured: boolean;
   paystackMode: 'live' | 'test' | 'unconfigured';
@@ -60,6 +61,7 @@ export function DashboardView({
   dashboard,
   isLoading,
   showAdBanner,
+  showGateAdBanner,
   currency,
   paystackConfigured,
   paystackMode,
@@ -122,6 +124,8 @@ export function DashboardView({
             </button>
           </div>
         </div>
+
+        <AdBanner placement="dashboard" isEligible={showGateAdBanner} />
       </section>
     );
   }

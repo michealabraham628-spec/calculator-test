@@ -402,7 +402,20 @@ export function getSessionSigningSecret(
   env: Record<string, string | undefined> = process.env
 ): string {
   const configured = (env.SESSION_SECRET ?? '').trim();
-  return configured || FALLBACK_SESSION_SECRET;
+  if (configured) return configured;
+
+  const seed =
+    (env.SUPABASE_SERVICE_ROLE_KEY ?? '').trim() ||
+    (env.PAYSTACK_SECRET_KEY ?? '').trim() ||
+    (env.PAYSTACK_WEBHOOK_SECRET ?? '').trim();
+  if (seed) {
+    return crypto
+      .createHmac('sha256', 'numera-session-signing-key-v1')
+      .update(seed)
+      .digest('hex');
+  }
+
+  return FALLBACK_SESSION_SECRET;
 }
 
 export function signHmacPayload(payload: string, secret: string): string {

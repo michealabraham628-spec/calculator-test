@@ -80,9 +80,9 @@ export function AdBanner({ placement, isEligible }: AdBannerProps) {
       data-ad-placement={placement}
       data-ad-variant={unit.variant}
       data-ad-key={unit.key}
-      className="w-full bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl px-3 py-2.5 sm:px-4 sm:py-3 flex flex-col items-center"
+      className="w-full bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl px-3 py-2 sm:px-4 sm:py-2.5 flex flex-col items-center"
     >
-      <span className="text-[10px] font-medium uppercase tracking-wider text-slate-400 dark:text-slate-500 mb-1.5 select-none">
+      <span className="text-[10px] font-medium uppercase tracking-wider text-slate-400 dark:text-slate-500 mb-1 select-none">
         Advertisement
       </span>
       <div

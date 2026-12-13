@@ -84,6 +84,8 @@ const GEO_HEADER_NAMES = [
   'x-vercel-ip-country',
   'x-appengine-country',
   'x-cloud-run-country',
+  'x-country',
+  'x-nf-country',
   'x-geo-country',
   'x-country-code',
 ] as const;
@@ -119,6 +121,27 @@ export function detectCountryAndCurrency(
           source: 'geo-header',
         };
       }
+    }
+  }
+
+  const nfGeoHeader = normalizedHeaders['x-nf-geo'];
+  if (nfGeoHeader) {
+    try {
+      const parsed = JSON.parse(Buffer.from(nfGeoHeader, 'base64').toString('utf8')) as {
+        country?: { code?: unknown };
+      };
+      if (typeof parsed.country?.code === 'string') {
+        const code = parsed.country.code.trim().toUpperCase();
+        if (/^[A-Z]{2}$/.test(code) && code !== 'XX' && code !== 'T1') {
+          return {
+            countryCode: code,
+            currency: currencyForCountry(code),
+            source: 'geo-header',
+          };
+        }
+      }
+    } catch {
+      // Ignore malformed x-nf-geo header
     }
   }
 

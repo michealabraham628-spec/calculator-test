@@ -61,7 +61,10 @@ import {
   type AngleUnit,
 } from './src/utils/calculator.ts';
 
-const __filename = fileURLToPath(import.meta.url);
+const currentModuleUrl = import.meta.url;
+const __filename = currentModuleUrl
+  ? fileURLToPath(currentModuleUrl)
+  : path.resolve(process.cwd(), 'server.ts');
 const __dirname = path.dirname(__filename);
 const PORT = Number(process.env.PORT) || 3000;
 const PAYSTACK_API_BASE = 'https://api.paystack.co';
@@ -1529,7 +1532,7 @@ async function startServer() {
 }
 
 function isServerEntrypoint(): boolean {
-  if (!process.argv[1]) return false;
+  if (!import.meta.url || !process.argv[1]) return false;
   try {
     return fs.realpathSync(process.argv[1]) === fs.realpathSync(__filename);
   } catch {
