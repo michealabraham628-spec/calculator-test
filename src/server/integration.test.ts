@@ -1066,11 +1066,18 @@ test('enforces plan gating and functionality for explanations, Pro tools, Busine
     });
     assert.equal(resetWs.status, 200);
     const resetWsJson = (await resetWs.json()) as {
-      persisted: boolean;
+      ok: boolean;
       workspace: { businessName: string };
     };
-    assert.equal(resetWsJson.persisted, false);
+    assert.equal(resetWsJson.ok, true);
     assert.equal(resetWsJson.workspace.businessName, 'My Business Workspace');
+
+    const verifyResetWs = await fetch(`${srv.baseUrl}/api/business/workspace`, {
+      headers: { Cookie: cookie },
+    });
+    assert.equal(verifyResetWs.status, 200);
+    const verifyResetJson = (await verifyResetWs.json()) as { persisted: boolean };
+    assert.equal(verifyResetJson.persisted, false);
   } finally {
     await srv.close();
   }
