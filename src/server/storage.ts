@@ -1,6 +1,11 @@
 import type { SmartWorkspaceData } from '../utils/financialTools.ts';
 import type { PaidPlanId, PlanId, SupportedCurrency } from './currency.ts';
-import type { PaystackSubscriptionRecord, SubscriptionStatus } from './paystack.ts';
+import type {
+  BillingInterval,
+  PaymentProvider,
+  PaystackSubscriptionRecord,
+  SubscriptionStatus,
+} from './paystack.ts';
 import {
   isAllowedSupabaseUrl,
   normalizeSupabaseBaseUrl,
@@ -81,6 +86,7 @@ export interface DataStore {
 
   // Profiles
   getProfileById(userId: string): Promise<UserProfileRecord | null>;
+  getProfileByEmail(email: string): Promise<UserProfileRecord | null>;
   upsertProfile(profile: UserProfileRecord): Promise<UserProfileRecord>;
 
   // Subscriptions
@@ -128,14 +134,16 @@ export interface DataStore {
   resetMonthlyUsage(userId: string, periodKey: string): Promise<void>;
 
   // Calculation History
+  countCalculations(userId: string, email: string): Promise<number>;
   listCalculations(
     userId: string,
     email: string,
-    limit?: number
+    limit?: number | null
   ): Promise<CalculationRecord[]>;
   insertCalculation(
     entry: Omit<CalculationRecord, 'id' | 'createdAt'>
   ): Promise<CalculationRecord>;
+  deleteCalculationById(id: string, userId: string, email: string): Promise<boolean>;
   clearCalculations(userId: string, email: string): Promise<void>;
 
   // Business Smart Workspaces
@@ -187,6 +195,14 @@ export class MemoryDataStore implements DataStore {
     return this.profiles.get(userId) ?? null;
   }
 
+  async getProfileByEmail(email: string): Promise<UserProfileRecord | null> {
+    const cleanEmail = email.trim().toLowerCase();
+    for (const profile of this.profiles.values()) {
+      if (profile.email === cleanEmail) return profile;
+    }
+    return null;
+  }
+
   async upsertProfile(profile: UserProfileRecord): Promise<UserProfileRecord> {
     const normalized: UserProfileRecord = {
       ...profile,
@@ -214,9 +230,26 @@ export class MemoryDataStore implements DataStore {
   async upsertSubscription(
     record: PaystackSubscriptionRecord
   ): Promise<PaystackSubscriptionRecord> {
+    const cleanEmail = record.email.trim().toLowerCase();
+    const existing = this.subscriptionsByEmail.get(cleanEmail);
+    const createdAt = record.createdAt ?? existing?.createdAt ?? record.updatedAt;
     const normalized: PaystackSubscriptionRecord = {
       ...record,
-      email: record.email.trim().toLowerCase(),
+      email: cleanEmail,
+      billingInterval: 'monthly',
+      paymentProvider:
+        record.paymentProvider !== undefined
+          ? record.paymentProvider
+          : record.planId === 'free'
+            ? null
+            : 'paystack',
+      lastPaymentDate:
+        record.lastPaymentDate !== undefined
+          ? record.lastPaymentDate
+          : record.planId === 'free'
+            ? null
+            : record.currentPeriodStart ?? null,
+      createdAt,
     };
     this.subscriptionsByEmail.set(normalized.email, normalized);
     return normalized;
@@ -310,15 +343,24 @@ export class MemoryDataStore implements DataStore {
     this.usageByKey.set(`${userId}:${periodKey}`, 0);
   }
 
+  async countCalculations(userId: string, email: string): Promise<number> {
+    const cleanEmail = email.trim().toLowerCase();
+    return this.calculations.filter(
+      (item) => item.userId === userId || item.email === cleanEmail
+    ).length;
+  }
+
   async listCalculations(
     userId: string,
     email: string,
-    limit = 500
+    limit: number | null = 500
   ): Promise<CalculationRecord[]> {
     const cleanEmail = email.trim().toLowerCase();
-    return this.calculations
-      .filter((item) => item.userId === userId || item.email === cleanEmail)
-      .slice(0, limit);
+    const matched = this.calculations.filter(
+      (item) => item.userId === userId || item.email === cleanEmail
+    );
+    if (limit === null) return matched;
+    return matched.slice(0, limit);
   }
 
   async insertCalculation(
@@ -332,6 +374,21 @@ export class MemoryDataStore implements DataStore {
     };
     this.calculations.unshift(record);
     return record;
+  }
+
+  async deleteCalculationById(
+    id: string,
+    userId: string,
+    email: string
+  ): Promise<boolean> {
+    const cleanEmail = email.trim().toLowerCase();
+    const index = this.calculations.findIndex(
+      (item) =>
+        item.id === id && (item.userId === userId || item.email === cleanEmail)
+    );
+    if (index < 0) return false;
+    this.calculations.splice(index, 1);
+    return true;
   }
 
   async clearCalculations(userId: string, email: string): Promise<void> {
@@ -382,14 +439,18 @@ interface SupabaseSubscriptionRow {
   plan_id: PlanId;
   currency: SupportedCurrency;
   status: SubscriptionStatus;
+  billing_interval?: BillingInterval | null;
+  payment_provider?: PaymentProvider | null;
   subscription_code: string | null;
   customer_code: string | null;
   plan_code: string | null;
   last_reference: string | null;
+  last_payment_date?: string | null;
   current_period_start: string | null;
   current_period_end: string | null;
   next_payment_date: string | null;
   cancelled_at: string | null;
+  created_at?: string | null;
   updated_at: string;
 }
 
@@ -450,20 +511,36 @@ function mapProfileRow(row: SupabaseProfileRow): UserProfileRecord {
 }
 
 function mapSubscriptionRow(row: SupabaseSubscriptionRow): PaystackSubscriptionRecord {
+  const paymentProvider: PaymentProvider =
+    row.payment_provider !== undefined
+      ? row.payment_provider
+      : row.plan_id === 'free'
+        ? null
+        : 'paystack';
+
   return {
     email: row.email,
     userId: row.user_id ?? null,
     planId: row.plan_id,
     currency: row.currency === 'NGN' ? 'NGN' : 'USD',
     status: row.status,
+    billingInterval: 'monthly',
+    paymentProvider,
     subscriptionCode: row.subscription_code,
     customerCode: row.customer_code,
     planCode: row.plan_code ?? null,
     lastReference: row.last_reference,
+    lastPaymentDate:
+      row.last_payment_date !== undefined
+        ? row.last_payment_date
+        : row.plan_id === 'free'
+          ? null
+          : row.current_period_start ?? null,
     currentPeriodStart: row.current_period_start ?? null,
     currentPeriodEnd: row.current_period_end ?? null,
     nextPaymentDate: row.next_payment_date,
     cancelledAt: row.cancelled_at ?? null,
+    createdAt: row.created_at ?? row.updated_at,
     updatedAt: row.updated_at,
   };
 }
@@ -557,6 +634,15 @@ export class SupabaseDataStore implements DataStore {
     return mapProfileRow(rows[0]);
   }
 
+  async getProfileByEmail(email: string): Promise<UserProfileRecord | null> {
+    const cleanEmail = email.trim().toLowerCase();
+    const rows = await this.rest<SupabaseProfileRow[]>(
+      `numera_profiles?email=eq.${encodeURIComponent(cleanEmail)}&select=*&limit=1`
+    );
+    if (!Array.isArray(rows) || rows.length === 0) return null;
+    return mapProfileRow(rows[0]);
+  }
+
   async upsertProfile(profile: UserProfileRecord): Promise<UserProfileRecord> {
     const rows = await this.rest<SupabaseProfileRow[]>(
       'numera_profiles?on_conflict=id',
@@ -603,33 +689,62 @@ export class SupabaseDataStore implements DataStore {
   async upsertSubscription(
     record: PaystackSubscriptionRecord
   ): Promise<PaystackSubscriptionRecord> {
+    const cleanEmail = record.email.trim().toLowerCase();
+    const paymentProvider: PaymentProvider =
+      record.paymentProvider !== undefined
+        ? record.paymentProvider
+        : record.planId === 'free'
+          ? null
+          : 'paystack';
+    const lastPaymentDate =
+      record.lastPaymentDate !== undefined
+        ? record.lastPaymentDate
+        : record.planId === 'free'
+          ? null
+          : record.currentPeriodStart ?? null;
+
+    const body: Record<string, unknown> = {
+      email: cleanEmail,
+      user_id: record.userId,
+      plan_id: record.planId,
+      currency: record.currency,
+      status: record.status,
+      billing_interval: 'monthly',
+      payment_provider: paymentProvider,
+      subscription_code: record.subscriptionCode,
+      customer_code: record.customerCode,
+      plan_code: record.planCode,
+      last_reference: record.lastReference,
+      last_payment_date: lastPaymentDate,
+      current_period_start: record.currentPeriodStart,
+      current_period_end: record.currentPeriodEnd,
+      next_payment_date: record.nextPaymentDate,
+      cancelled_at: record.cancelledAt,
+      updated_at: record.updatedAt,
+    };
+    if (record.createdAt) {
+      body.created_at = record.createdAt;
+    }
+
     const rows = await this.rest<SupabaseSubscriptionRow[]>(
       'numera_subscriptions?on_conflict=email',
       {
         method: 'POST',
         prefer: 'resolution=merge-duplicates,return=representation',
-        body: {
-          email: record.email.trim().toLowerCase(),
-          user_id: record.userId,
-          plan_id: record.planId,
-          currency: record.currency,
-          status: record.status,
-          subscription_code: record.subscriptionCode,
-          customer_code: record.customerCode,
-          plan_code: record.planCode,
-          last_reference: record.lastReference,
-          current_period_start: record.currentPeriodStart,
-          current_period_end: record.currentPeriodEnd,
-          next_payment_date: record.nextPaymentDate,
-          cancelled_at: record.cancelledAt,
-          updated_at: record.updatedAt,
-        },
+        body,
       }
     );
     if (Array.isArray(rows) && rows.length > 0) {
       return mapSubscriptionRow(rows[0]);
     }
-    return record;
+    return {
+      ...record,
+      email: cleanEmail,
+      billingInterval: 'monthly',
+      paymentProvider,
+      lastPaymentDate,
+      createdAt: record.createdAt ?? record.updatedAt,
+    };
   }
 
   async getTransactionByReference(
@@ -807,26 +922,91 @@ export class SupabaseDataStore implements DataStore {
     );
   }
 
+  async countCalculations(userId: string, email: string): Promise<number> {
+    const cleanEmail = email.trim().toLowerCase();
+    const filter = `or=(user_id.eq.${encodeURIComponent(userId)},email.eq.${encodeURIComponent(cleanEmail)})`;
+    const headers: Record<string, string> = {
+      ...buildSupabaseAuthHeaders(this.serviceRoleKey),
+      Accept: 'application/json',
+      Prefer: 'count=exact',
+    };
+
+    const res = await this.fetchImpl(
+      `${this.baseUrl}/rest/v1/numera_calculations?${filter}&select=id&limit=1`,
+      {
+        method: 'GET',
+        headers,
+      }
+    );
+
+    if (!res.ok) {
+      const errorText = await res.text().catch(() => '');
+      throw new Error(
+        `Supabase database error (${res.status}): ${errorText.slice(0, 200)}`
+      );
+    }
+
+    const contentRange = res.headers.get('content-range');
+    if (contentRange) {
+      const slashIdx = contentRange.lastIndexOf('/');
+      if (slashIdx >= 0) {
+        const total = Number(contentRange.slice(slashIdx + 1).trim());
+        if (Number.isInteger(total) && total >= 0) {
+          return total;
+        }
+      }
+    }
+
+    const rows = (await res.json().catch(() => [])) as SupabaseCalculationRow[];
+    return Array.isArray(rows) ? rows.length : 0;
+  }
+
   async listCalculations(
     userId: string,
     email: string,
-    limit = 500
+    limit: number | null = 500
   ): Promise<CalculationRecord[]> {
     const cleanEmail = email.trim().toLowerCase();
     const filter = `or=(user_id.eq.${encodeURIComponent(userId)},email.eq.${encodeURIComponent(cleanEmail)})`;
-    const rows = await this.rest<SupabaseCalculationRow[]>(
-      `numera_calculations?${filter}&select=*&order=created_at.desc&limit=${limit}`
-    );
-    return Array.isArray(rows)
-      ? rows.map((row) => ({
+
+    if (limit !== null) {
+      const rows = await this.rest<SupabaseCalculationRow[]>(
+        `numera_calculations?${filter}&select=*&order=created_at.desc&limit=${limit}`
+      );
+      return Array.isArray(rows)
+        ? rows.map((row) => ({
+            id: row.id,
+            userId: row.user_id,
+            email: row.email,
+            expression: row.expression,
+            result: row.result,
+            createdAt: row.created_at,
+          }))
+        : [];
+    }
+
+    const pageSize = 1000;
+    const all: CalculationRecord[] = [];
+    let offset = 0;
+    while (offset < 20000) {
+      const rows = await this.rest<SupabaseCalculationRow[]>(
+        `numera_calculations?${filter}&select=*&order=created_at.desc&limit=${pageSize}&offset=${offset}`
+      );
+      if (!Array.isArray(rows) || rows.length === 0) break;
+      for (const row of rows) {
+        all.push({
           id: row.id,
           userId: row.user_id,
           email: row.email,
           expression: row.expression,
           result: row.result,
           createdAt: row.created_at,
-        }))
-      : [];
+        });
+      }
+      if (rows.length < pageSize) break;
+      offset += pageSize;
+    }
+    return all;
   }
 
   async insertCalculation(
@@ -861,6 +1041,25 @@ export class SupabaseDataStore implements DataStore {
       id: `${Date.now()}`,
       createdAt: new Date().toISOString(),
     };
+  }
+
+  async deleteCalculationById(
+    id: string,
+    userId: string,
+    email: string
+  ): Promise<boolean> {
+    const cleanEmail = email.trim().toLowerCase();
+    const filter = `id=eq.${encodeURIComponent(id)}&or=(user_id.eq.${encodeURIComponent(
+      userId
+    )},email.eq.${encodeURIComponent(cleanEmail)})`;
+    const rows = await this.rest<SupabaseCalculationRow[]>(
+      `numera_calculations?${filter}`,
+      {
+        method: 'DELETE',
+        prefer: 'return=representation',
+      }
+    );
+    return Array.isArray(rows) && rows.length > 0;
   }
 
   async clearCalculations(userId: string, email: string): Promise<void> {

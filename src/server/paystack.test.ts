@@ -8,6 +8,8 @@ import {
 } from './currency.ts';
 import {
   buildInitializePayload,
+  clearPaystackVerificationCache,
+  getExpiredFeatureErrorMessage,
   getPublicPaystackConfig,
   isSubscriptionExpired,
   isValidEmail,
@@ -15,7 +17,10 @@ import {
   loadPaystackConfig,
   processPaystackWebhookEvent,
   resolveEffectivePlan,
+  resolveSubscriptionState,
   sanitizeCallbackUrl,
+  verifyPaystackCurrencySupport,
+  verifyPaystackPlanWithApi,
   verifyPaystackTransactionData,
   verifyWebhookSignature,
   type PaystackSubscriptionRecord,
@@ -212,6 +217,33 @@ test('verifies Paystack transaction data strictly and rejects amount/currency mi
   );
   assert.equal(failed.ok, false);
   if (!failed.ok) assert.equal(failed.reason, 'unsuccessful');
+
+  const abandoned = verifyPaystackTransactionData(
+    {
+      status: 'abandoned',
+      amount: 200000,
+      currency: 'NGN',
+      customer: { email: 'payer@example.com' },
+    },
+    config,
+    { planId: 'pro', currency: 'NGN', expectedAmountMinor: 200000 }
+  );
+  assert.equal(abandoned.ok, false);
+  if (!abandoned.ok) assert.equal(abandoned.reason, 'abandoned');
+
+  const wrongPlanCode = verifyPaystackTransactionData(
+    {
+      status: 'success',
+      amount: 200000,
+      currency: 'NGN',
+      plan: 'PLN_pro_ngn',
+      customer: { email: 'payer@example.com' },
+    },
+    config,
+    { planId: 'business', currency: 'NGN', expectedAmountMinor: 500000 }
+  );
+  assert.equal(wrongPlanCode.ok, false);
+  if (!wrongPlanCode.ok) assert.equal(wrongPlanCode.reason, 'mismatch');
 });
 
 test('processes webhook lifecycle events and resolves subscription expiration accurately', () => {
@@ -220,6 +252,26 @@ test('processes webhook lifecycle events and resolves subscription expiration ac
     PAYSTACK_PRO_NGN_PLAN_CODE: 'PLN_pro_ngn',
     PAYSTACK_BUSINESS_NGN_PLAN_CODE: 'PLN_biz_ngn',
   });
+
+  const failedCharge = processPaystackWebhookEvent(
+    {
+      event: 'charge.failed',
+      data: {
+        reference: 'numera_failed_001',
+        amount: 200000,
+        currency: 'NGN',
+        gateway_response: 'Insufficient funds',
+        plan: { plan_code: 'PLN_pro_ngn' },
+        customer: { email: 'freeuser@example.com' },
+      },
+    },
+    config,
+    null
+  );
+  assert.equal(failedCharge.action, 'ignored');
+  assert.equal(failedCharge.record, null);
+  assert.equal(failedCharge.transactionUpdate?.status, 'failed');
+  assert.equal(failedCharge.transactionUpdate?.failureReason, 'Insufficient funds');
 
   const created = processPaystackWebhookEvent(
     {
@@ -265,3 +317,342 @@ test('processes webhook lifecycle events and resolves subscription expiration ac
   assert.equal(resolveEffectivePlan(nonRenewingFuture, new Date('2026-12-20T00:00:00.000Z')), 'business');
   assert.equal(resolveEffectivePlan(nonRenewingFuture, new Date('2027-02-01T00:00:00.000Z')), 'free');
 });
+
+test('verifyPaystackPlanWithApi enforces currency, monthly interval, amount, and active status', async () => {
+  clearPaystackVerificationCache();
+  const makeFetch = (statusCode: number, body: unknown): typeof fetch => {
+    return (async () =>
+      new Response(JSON.stringify(body), {
+        status: statusCode,
+        headers: { 'Content-Type': 'application/json' },
+      })) as typeof fetch;
+  };
+
+  // Valid NGN monthly plan
+  const verifiedNgn = await verifyPaystackPlanWithApi({
+    secretKey: 'sk_test_verify',
+    planCode: 'PLN_pro_ngn',
+    expectedPlanId: 'pro',
+    expectedCurrency: 'NGN',
+    expectedAmountMinor: 200000,
+    fetchImpl: makeFetch(200, {
+      status: true,
+      data: {
+        plan_code: 'PLN_pro_ngn',
+        currency: 'NGN',
+        interval: 'monthly',
+        amount: 200000,
+        is_deleted: false,
+        is_archived: false,
+      },
+    }),
+  });
+  assert.equal(verifiedNgn.status, 'verified');
+  assert.equal(verifiedNgn.providerVerified, true);
+  assert.equal(verifiedNgn.blocked, false);
+
+  // Wrong currency (USD requested, Paystack plan is NGN) -> mismatch & blocked
+  const wrongCurrency = await verifyPaystackPlanWithApi({
+    secretKey: 'sk_test_verify',
+    planCode: 'PLN_pro_usd',
+    expectedPlanId: 'pro',
+    expectedCurrency: 'USD',
+    expectedAmountMinor: 200,
+    fetchImpl: makeFetch(200, {
+      status: true,
+      data: {
+        plan_code: 'PLN_pro_usd',
+        currency: 'NGN',
+        interval: 'monthly',
+        amount: 200000,
+      },
+    }),
+  });
+  assert.equal(wrongCurrency.status, 'mismatch');
+  assert.equal(wrongCurrency.providerVerified, false);
+  assert.equal(wrongCurrency.blocked, true);
+
+  // Annual interval rejected (monthly only)
+  const annualInterval = await verifyPaystackPlanWithApi({
+    secretKey: 'sk_test_verify',
+    planCode: 'PLN_pro_usd',
+    expectedPlanId: 'pro',
+    expectedCurrency: 'USD',
+    expectedAmountMinor: 200,
+    fetchImpl: makeFetch(200, {
+      status: true,
+      data: {
+        plan_code: 'PLN_pro_usd',
+        currency: 'USD',
+        interval: 'annually',
+        amount: 200,
+      },
+    }),
+  });
+  assert.equal(annualInterval.status, 'mismatch');
+  assert.equal(annualInterval.blocked, true);
+
+  // Amount mismatch rejected
+  const wrongAmount = await verifyPaystackPlanWithApi({
+    secretKey: 'sk_test_verify',
+    planCode: 'PLN_pro_usd',
+    expectedPlanId: 'pro',
+    expectedCurrency: 'USD',
+    expectedAmountMinor: 200,
+    fetchImpl: makeFetch(200, {
+      status: true,
+      data: {
+        plan_code: 'PLN_pro_usd',
+        currency: 'USD',
+        interval: 'monthly',
+        amount: 500,
+      },
+    }),
+  });
+  assert.equal(wrongAmount.status, 'mismatch');
+  assert.equal(wrongAmount.blocked, true);
+
+  // Archived plan rejected
+  const archived = await verifyPaystackPlanWithApi({
+    secretKey: 'sk_test_verify',
+    planCode: 'PLN_biz_usd',
+    expectedPlanId: 'business',
+    expectedCurrency: 'USD',
+    expectedAmountMinor: 500,
+    fetchImpl: makeFetch(200, {
+      status: true,
+      data: {
+        plan_code: 'PLN_biz_usd',
+        currency: 'USD',
+        interval: 'monthly',
+        amount: 500,
+        is_archived: true,
+      },
+    }),
+  });
+  assert.equal(archived.status, 'inactive');
+  assert.equal(archived.blocked, true);
+
+  // Paystack explicit status: false rejected
+  const rejected = await verifyPaystackPlanWithApi({
+    secretKey: 'sk_test_verify',
+    planCode: 'PLN_biz_usd',
+    expectedPlanId: 'business',
+    expectedCurrency: 'USD',
+    expectedAmountMinor: 500,
+    fetchImpl: makeFetch(404, { status: false, message: 'Plan not found' }),
+  });
+  assert.equal(rejected.status, 'rejected');
+  assert.equal(rejected.blocked, true);
+
+  // Transient upstream 500 is unverified (never claims verified, does not hard-block mocks)
+  const transient = await verifyPaystackPlanWithApi({
+    secretKey: 'sk_test_verify',
+    planCode: 'PLN_biz_ngn',
+    expectedPlanId: 'business',
+    expectedCurrency: 'NGN',
+    expectedAmountMinor: 500000,
+    fetchImpl: makeFetch(500, { error: 'Temporary error' }),
+  });
+  assert.equal(transient.status, 'unverified');
+  assert.equal(transient.providerVerified, false);
+  assert.equal(transient.blocked, false);
+
+  // verifyPaystackCurrencySupport aggregates NGN verified & USD missing_plan_code
+  const config = loadPaystackConfig({
+    PAYSTACK_SECRET_KEY: 'sk_test_verify',
+    PAYSTACK_PUBLIC_KEY: 'pk_test_verify',
+    PAYSTACK_PRO_NGN_PLAN_CODE: 'PLN_pro_ngn',
+    PAYSTACK_BUSINESS_NGN_PLAN_CODE: 'PLN_biz_ngn',
+  });
+  const summary = await verifyPaystackCurrencySupport(
+    config,
+    (async (url: string | URL | Request) => {
+      const s = String(url);
+      if (s.endsWith('/plan/PLN_pro_ngn')) {
+        return new Response(
+          JSON.stringify({
+            status: true,
+            data: { currency: 'NGN', interval: 'monthly', amount: 200000 },
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } }
+        );
+      }
+      return new Response(
+        JSON.stringify({
+          status: true,
+          data: { currency: 'NGN', interval: 'monthly', amount: 500000 },
+        }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } }
+      );
+    }) as typeof fetch,
+    { useCache: false }
+  );
+  assert.equal(summary.NGN.providerVerified, true);
+  assert.equal(summary.NGN.checkoutReady, true);
+  assert.equal(summary.NGN.pro.status, 'verified');
+  assert.equal(summary.NGN.business.status, 'verified');
+  assert.equal(summary.USD.configured, false);
+  assert.equal(summary.USD.providerVerified, false);
+  assert.equal(summary.USD.checkoutReady, false);
+  assert.equal(summary.USD.pro.status, 'unconfigured');
+  assert.equal(summary.USD.pro.blocked, true);
+  assert.equal(summary.USD.business.status, 'unconfigured');
+  assert.equal(summary.USD.business.blocked, true);
+});
+
+test('resolveSubscriptionState distinguishes all 5 states without downgrading expired paid plans to Free', () => {
+  const now = new Date('2026-12-18T12:00:00.000Z');
+  const futureIso = '2027-01-18T12:00:00.000Z';
+  const pastIso = '2026-12-10T12:00:00.000Z';
+
+  // 1. Free
+  const freeState = resolveSubscriptionState(null, now);
+  assert.equal(freeState.state, 'free');
+  assert.equal(freeState.planIdentity, 'free');
+  assert.equal(freeState.effectivePlan, 'free');
+  assert.equal(freeState.isExpired, false);
+  assert.equal(freeState.hasPaidAccess, false);
+
+  const basePaid: PaystackSubscriptionRecord = {
+    email: 'owner@example.com',
+    userId: 'u_1',
+    planId: 'pro',
+    currency: 'NGN',
+    status: 'active',
+    billingInterval: 'monthly',
+    paymentProvider: 'paystack',
+    subscriptionCode: 'SUB_1',
+    customerCode: 'CUS_1',
+    planCode: 'PLN_pro_ngn',
+    lastReference: 'ref_1',
+    lastPaymentDate: '2026-12-01T12:00:00.000Z',
+    currentPeriodStart: '2026-12-01T12:00:00.000Z',
+    currentPeriodEnd: futureIso,
+    nextPaymentDate: futureIso,
+    cancelledAt: null,
+    updatedAt: now.toISOString(),
+  };
+
+  // 2. Pro Active
+  const proActive = resolveSubscriptionState(basePaid, now);
+  assert.equal(proActive.state, 'pro_active');
+  assert.equal(proActive.planIdentity, 'pro');
+  assert.equal(proActive.effectivePlan, 'pro');
+  assert.equal(proActive.isExpired, false);
+  assert.equal(proActive.hasPaidAccess, true);
+
+  // 3. Pro Expired (retains planIdentity: 'pro', locks effectivePlan: 'free')
+  const proExpired = resolveSubscriptionState(
+    { ...basePaid, planId: 'pro', status: 'expired', currentPeriodEnd: pastIso, nextPaymentDate: null },
+    now
+  );
+  assert.equal(proExpired.state, 'pro_expired');
+  assert.equal(proExpired.planIdentity, 'pro');
+  assert.equal(proExpired.effectivePlan, 'free');
+  assert.equal(proExpired.isExpired, true);
+  assert.equal(proExpired.hasPaidAccess, false);
+  assert.equal(proExpired.expiredAt, pastIso);
+  assert.match(
+    getExpiredFeatureErrorMessage(proExpired, 'Upgrade required'),
+    /Pro subscription has expired/i
+  );
+
+  // 4. Business Active
+  const bizActive = resolveSubscriptionState({ ...basePaid, planId: 'business' }, now);
+  assert.equal(bizActive.state, 'business_active');
+  assert.equal(bizActive.planIdentity, 'business');
+  assert.equal(bizActive.effectivePlan, 'business');
+  assert.equal(bizActive.isExpired, false);
+  assert.equal(bizActive.hasPaidAccess, true);
+
+  // 5. Business Expired (retains planIdentity: 'business', locks effectivePlan: 'free')
+  const bizExpired = resolveSubscriptionState(
+    {
+      ...basePaid,
+      planId: 'business',
+      status: 'non-renewing',
+      currentPeriodEnd: pastIso,
+      nextPaymentDate: null,
+    },
+    now
+  );
+  assert.equal(bizExpired.state, 'business_expired');
+  assert.equal(bizExpired.planIdentity, 'business');
+  assert.equal(bizExpired.effectivePlan, 'free');
+  assert.equal(bizExpired.isExpired, true);
+  assert.equal(bizExpired.hasPaidAccess, false);
+  assert.equal(bizExpired.expiredAt, pastIso);
+  assert.match(
+    getExpiredFeatureErrorMessage(bizExpired, 'Upgrade required'),
+    /Business subscription has expired/i
+  );
+
+  // Non-renewing before currentPeriodEnd keeps paid access
+  const bizNonRenewingActive = resolveSubscriptionState(
+    { ...basePaid, planId: 'business', status: 'non-renewing', currentPeriodEnd: futureIso, nextPaymentDate: null },
+    now
+  );
+  assert.equal(bizNonRenewingActive.state, 'business_active');
+  assert.equal(bizNonRenewingActive.hasPaidAccess, true);
+
+  // Failed renewal webhook keeps expired status and does not reactivate paid access
+  const config = loadPaystackConfig({
+    PAYSTACK_SECRET_KEY: 'sk_test_expiry',
+    PAYSTACK_PUBLIC_KEY: 'pk_test_expiry',
+    PAYSTACK_PRO_NGN_PLAN_CODE: 'PLN_pro_ngn',
+    PAYSTACK_BUSINESS_NGN_PLAN_CODE: 'PLN_biz_ngn',
+  });
+  const expiredProRecord: PaystackSubscriptionRecord = {
+    ...basePaid,
+    planId: 'pro',
+    status: 'expired',
+    currentPeriodEnd: pastIso,
+    nextPaymentDate: null,
+  };
+  const failedCharge = processPaystackWebhookEvent(
+    {
+      event: 'charge.failed',
+      data: {
+        reference: 'ref_failed_renew',
+        amount: 200000,
+        currency: 'NGN',
+        gateway_response: 'Insufficient funds',
+        plan: { plan_code: 'PLN_pro_ngn' },
+        customer: { email: 'owner@example.com' },
+      },
+    },
+    config,
+    expiredProRecord
+  );
+  assert.equal(failedCharge.action, 'ignored');
+  assert.equal(failedCharge.record, null);
+  assert.equal(resolveSubscriptionState(expiredProRecord, now).state, 'pro_expired');
+
+  // Successful renewal webhook restores active status and paid access
+  const renewedCharge = processPaystackWebhookEvent(
+    {
+      event: 'charge.success',
+      data: {
+        reference: 'ref_renew_ok',
+        amount: 200000,
+        currency: 'NGN',
+        paid_at: now.toISOString(),
+        next_payment_date: futureIso,
+        plan: { plan_code: 'PLN_pro_ngn' },
+        customer: { email: 'owner@example.com', customer_code: 'CUS_1' },
+      },
+    },
+    config,
+    expiredProRecord
+  );
+  assert.equal(renewedCharge.action, 'upsert_subscription');
+  assert.ok(renewedCharge.record);
+  const afterRenew = resolveSubscriptionState(renewedCharge.record, now);
+  assert.equal(afterRenew.state, 'pro_active');
+  assert.equal(afterRenew.planIdentity, 'pro');
+  assert.equal(afterRenew.effectivePlan, 'pro');
+  assert.equal(afterRenew.hasPaidAccess, true);
+});
+
+

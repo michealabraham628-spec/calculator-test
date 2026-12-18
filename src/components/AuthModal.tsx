@@ -1,5 +1,6 @@
 import { useEffect, useState, type FormEvent } from 'react';
 import { Eye, EyeOff, X } from 'lucide-react';
+import { useI18n } from '../contexts/LanguageContext';
 import {
   loginAccount,
   registerAccount,
@@ -26,6 +27,7 @@ export function AuthModal({
   onClose,
   onAuthenticated,
 }: AuthModalProps) {
+  const { t } = useI18n();
   const [mode, setMode] = useState<AuthModalMode>(initialMode);
   const [fullName, setFullName] = useState('');
   const [email, setEmail] = useState('');
@@ -63,22 +65,22 @@ export function AuthModal({
 
   const heading =
     mode === 'login'
-      ? 'Sign in to Numera'
+      ? t.auth.loginTitle
       : mode === 'register'
-        ? 'Create your Numera account'
+        ? t.auth.registerTitle
         : mode === 'forgot'
-          ? 'Reset your password'
-          : 'Choose a new password';
+          ? t.auth.forgotTitle
+          : t.auth.resetTitle;
 
   const description =
     subtitle ||
     (mode === 'login'
-      ? 'Access your subscription, calculation quota, and saved history.'
+      ? t.auth.loginDesc
       : mode === 'register'
-        ? 'Save calculations and manage monthly subscriptions with Paystack.'
+        ? t.auth.registerDesc
         : mode === 'forgot'
-          ? 'Enter your email to receive a password recovery link.'
-          : 'Enter a new password for your Numera account.');
+          ? t.auth.forgotDesc
+          : t.auth.resetDesc);
 
   const handleSubmit = async (e: FormEvent) => {
     e.preventDefault();
@@ -87,11 +89,11 @@ export function AuthModal({
 
     if (mode === 'reset') {
       if (password.length < 8) {
-        setError('Password must be at least 8 characters long.');
+        setError(t.auth.errPasswordLen);
         return;
       }
       if (password !== confirmPassword) {
-        setError('Passwords do not match.');
+        setError(t.auth.errPasswordMatch);
         return;
       }
       setLoading(true);
@@ -100,7 +102,7 @@ export function AuthModal({
         onAuthenticated(res.user);
         onClose();
       } catch (err) {
-        setError(err instanceof Error ? err.message : 'Unable to update password.');
+        setError(err instanceof Error ? err.message : t.auth.errUpdatePassword);
       } finally {
         setLoading(false);
       }
@@ -109,7 +111,7 @@ export function AuthModal({
 
     const cleanEmail = email.trim();
     if (!isValidBillingEmail(cleanEmail)) {
-      setError('Enter a valid email address.');
+      setError(t.auth.errEmail);
       return;
     }
 
@@ -119,7 +121,7 @@ export function AuthModal({
         const res = await sendForgotPasswordEmail(cleanEmail);
         setInfoMessage(res.message);
       } catch (err) {
-        setError(err instanceof Error ? err.message : 'Unable to send reset email.');
+        setError(err instanceof Error ? err.message : t.auth.errResetEmail);
       } finally {
         setLoading(false);
       }
@@ -127,13 +129,13 @@ export function AuthModal({
     }
 
     if (password.length < 8) {
-      setError('Password must be at least 8 characters long.');
+      setError(t.auth.errPasswordLen);
       return;
     }
 
     if (mode === 'register') {
       if (password !== confirmPassword) {
-        setError('Passwords do not match.');
+        setError(t.auth.errPasswordMatch);
         return;
       }
       setLoading(true);
@@ -146,7 +148,7 @@ export function AuthModal({
         onAuthenticated(res.user, { isNewRegistration: true });
         onClose();
       } catch (err) {
-        setError(err instanceof Error ? err.message : 'Unable to create account.');
+        setError(err instanceof Error ? err.message : t.auth.errCreateAccount);
       } finally {
         setLoading(false);
       }
@@ -159,7 +161,7 @@ export function AuthModal({
       onAuthenticated(res.user);
       onClose();
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Sign in failed.');
+      setError(err instanceof Error ? err.message : t.auth.errSignIn);
     } finally {
       setLoading(false);
     }
@@ -175,7 +177,7 @@ export function AuthModal({
       }}
       className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-900/60 dark:bg-black/70 backdrop-blur-[2px]"
     >
-      <div className="w-full max-w-md bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-6 shadow-xl space-y-5">
+      <div className="w-full max-w-md bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-6 shadow-xl space-y-5 text-start">
         <div className="flex items-start justify-between gap-4">
           <div className="space-y-1">
             <h2
@@ -192,7 +194,7 @@ export function AuthModal({
             type="button"
             disabled={loading}
             onClick={onClose}
-            aria-label="Close"
+            aria-label={t.auth.close}
             className="text-slate-400 hover:text-slate-600 dark:hover:text-slate-200 p-1 rounded focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-600"
           >
             <X className="w-4 h-4" aria-hidden="true" />
@@ -215,7 +217,7 @@ export function AuthModal({
                   : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white'
               }`}
             >
-              Sign In
+              {t.auth.signInTab}
             </button>
             <button
               type="button"
@@ -231,7 +233,7 @@ export function AuthModal({
                   : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white'
               }`}
             >
-              Create Account
+              {t.auth.createAccountTab}
             </button>
           </div>
         )}
@@ -243,14 +245,14 @@ export function AuthModal({
                 htmlFor="auth-fullname"
                 className="block text-xs font-medium text-slate-700 dark:text-slate-300"
               >
-                Full name
+                {t.auth.fullNameLabel}
               </label>
               <input
                 id="auth-fullname"
                 type="text"
                 value={fullName}
                 onChange={(e) => setFullName(e.target.value)}
-                placeholder="Ada Lovelace"
+                placeholder={t.auth.fullNamePlaceholder}
                 disabled={loading}
                 className="w-full px-3 py-2 text-xs bg-white dark:bg-slate-950 border border-slate-200 dark:border-slate-800 rounded-lg text-slate-900 dark:text-white placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-blue-600"
               />
@@ -263,14 +265,15 @@ export function AuthModal({
                 htmlFor="auth-email"
                 className="block text-xs font-medium text-slate-700 dark:text-slate-300"
               >
-                Email address
+                {t.auth.emailLabel}
               </label>
               <input
                 id="auth-email"
                 type="email"
+                dir="ltr"
                 value={email}
                 onChange={(e) => setEmail(e.target.value)}
-                placeholder="you@example.com"
+                placeholder={t.auth.emailPlaceholder}
                 disabled={loading}
                 className="w-full px-3 py-2 text-xs bg-white dark:bg-slate-950 border border-slate-200 dark:border-slate-800 rounded-lg text-slate-900 dark:text-white placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-blue-600"
               />
@@ -284,7 +287,7 @@ export function AuthModal({
                   htmlFor="auth-password"
                   className="block text-xs font-medium text-slate-700 dark:text-slate-300"
                 >
-                  {mode === 'reset' ? 'New password' : 'Password'}
+                  {mode === 'reset' ? t.auth.newPasswordLabel : t.auth.passwordLabel}
                 </label>
                 {mode === 'login' && (
                   <button
@@ -296,7 +299,7 @@ export function AuthModal({
                     }}
                     className="text-[11px] text-blue-600 dark:text-blue-400 hover:underline"
                   >
-                    Forgot password?
+                    {t.auth.forgotPassword}
                   </button>
                 )}
               </div>
@@ -304,19 +307,20 @@ export function AuthModal({
                 <input
                   id="auth-password"
                   type={showPassword ? 'text' : 'password'}
+                  dir="ltr"
                   value={password}
                   onChange={(e) => setPassword(e.target.value)}
-                  placeholder="Minimum 8 characters"
+                  placeholder={t.auth.passwordPlaceholder}
                   disabled={loading}
-                  className="w-full pl-3 pr-9 py-2 text-xs bg-white dark:bg-slate-950 border border-slate-200 dark:border-slate-800 rounded-lg text-slate-900 dark:text-white placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-blue-600"
+                  className="w-full ps-3 pe-9 py-2 text-xs bg-white dark:bg-slate-950 border border-slate-200 dark:border-slate-800 rounded-lg text-slate-900 dark:text-white placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-blue-600"
                 />
                 <button
                   type="button"
                   onClick={() => setShowPassword((prev) => !prev)}
                   disabled={loading}
-                  aria-label={showPassword ? 'Hide password' : 'Show password'}
+                  aria-label={showPassword ? t.auth.hidePassword : t.auth.showPassword}
                   aria-pressed={showPassword}
-                  className="absolute inset-y-0 right-0 flex items-center px-2.5 text-slate-400 hover:text-slate-600 dark:hover:text-slate-200 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-600 rounded-r-lg"
+                  className="absolute inset-y-0 end-0 flex items-center px-2.5 text-slate-400 hover:text-slate-600 dark:hover:text-slate-200 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-600 rounded-e-lg"
                 >
                   {showPassword ? (
                     <EyeOff className="w-4 h-4" aria-hidden="true" />
@@ -334,17 +338,18 @@ export function AuthModal({
                 htmlFor="auth-confirm-password"
                 className="block text-xs font-medium text-slate-700 dark:text-slate-300"
               >
-                Confirm password
+                {t.auth.confirmPasswordLabel}
               </label>
               <div className="relative">
                 <input
                   id="auth-confirm-password"
                   type={showConfirmPassword ? 'text' : 'password'}
+                  dir="ltr"
                   value={confirmPassword}
                   onChange={(e) => setConfirmPassword(e.target.value)}
-                  placeholder="Re-enter password"
+                  placeholder={t.auth.confirmPasswordPlaceholder}
                   disabled={loading}
-                  className="w-full pl-3 pr-9 py-2 text-xs bg-white dark:bg-slate-950 border border-slate-200 dark:border-slate-800 rounded-lg text-slate-900 dark:text-white placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-blue-600"
+                  className="w-full ps-3 pe-9 py-2 text-xs bg-white dark:bg-slate-950 border border-slate-200 dark:border-slate-800 rounded-lg text-slate-900 dark:text-white placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-blue-600"
                 />
                 <button
                   type="button"
@@ -352,11 +357,11 @@ export function AuthModal({
                   disabled={loading}
                   aria-label={
                     showConfirmPassword
-                      ? 'Hide confirm password'
-                      : 'Show confirm password'
+                      ? t.auth.hideConfirmPassword
+                      : t.auth.showConfirmPassword
                   }
                   aria-pressed={showConfirmPassword}
-                  className="absolute inset-y-0 right-0 flex items-center px-2.5 text-slate-400 hover:text-slate-600 dark:hover:text-slate-200 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-600 rounded-r-lg"
+                  className="absolute inset-y-0 end-0 flex items-center px-2.5 text-slate-400 hover:text-slate-600 dark:hover:text-slate-200 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-600 rounded-e-lg"
                 >
                   {showConfirmPassword ? (
                     <EyeOff className="w-4 h-4" aria-hidden="true" />
@@ -396,7 +401,7 @@ export function AuthModal({
                 }}
                 className="text-xs font-medium text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white"
               >
-                Back to sign in
+                {t.auth.backToSignIn}
               </button>
             ) : (
               <span />
@@ -409,7 +414,7 @@ export function AuthModal({
                 onClick={onClose}
                 className="px-3.5 py-2 text-xs font-medium text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white rounded-lg"
               >
-                Cancel
+                {t.auth.cancel}
               </button>
               <button
                 type="submit"
@@ -417,14 +422,14 @@ export function AuthModal({
                 className="px-4 py-2 text-xs font-medium text-white bg-blue-600 hover:bg-blue-700 rounded-lg whitespace-nowrap disabled:opacity-60 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-600"
               >
                 {loading
-                  ? 'Please wait...'
+                  ? t.auth.pleaseWait
                   : mode === 'login'
-                    ? 'Sign In'
+                    ? t.auth.submitLogin
                     : mode === 'register'
-                      ? 'Create Account'
+                      ? t.auth.submitRegister
                       : mode === 'forgot'
-                        ? 'Send Reset Link'
-                        : 'Save New Password'}
+                        ? t.auth.submitForgot
+                        : t.auth.submitReset}
               </button>
             </div>
           </div>

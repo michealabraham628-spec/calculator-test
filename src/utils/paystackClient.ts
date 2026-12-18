@@ -5,7 +5,33 @@ import type {
   SmartWorkspaceData,
   ToolEvaluationResult,
 } from './financialTools';
-import type { PaidPlanId, PlanId, SupportedCurrency } from './plans';
+import type { PaidPlanId, PlanId, SubscriptionState, SupportedCurrency } from './plans';
+
+export interface PaystackPlanVerificationItem {
+  configured: boolean;
+  providerVerified: boolean;
+  blocked: boolean;
+  status: 'verified' | 'unconfigured' | 'mismatch' | 'inactive' | 'rejected' | 'unverified';
+  currency: string | null;
+  interval: string | null;
+  amountMinor: number | null;
+  planName: string | null;
+  reason: string | null;
+}
+
+export interface PaystackCurrencySupportSummary {
+  configured: boolean;
+  providerVerified: boolean;
+  checkoutReady: boolean;
+  summary: string;
+  pro: PaystackPlanVerificationItem;
+  business: PaystackPlanVerificationItem;
+}
+
+export type PaystackCurrencyVerification = Record<
+  SupportedCurrency,
+  PaystackCurrencySupportSummary
+>;
 
 export interface RuntimePublicConfig {
   configured: boolean;
@@ -20,14 +46,15 @@ export interface RuntimePublicConfig {
     NGN: { pro: boolean; business: boolean };
     USD: { pro: boolean; business: boolean };
   };
+  currencyVerification?: PaystackCurrencyVerification;
   plans: {
     free: {
-      limit: number;
+      limit: number | null;
       NGN: { amountMinor: number; formatted: string; hasPlanCode: boolean };
       USD: { amountMinor: number; formatted: string; hasPlanCode: boolean };
     };
     pro: {
-      limit: number;
+      limit: number | null;
       NGN: { amountMinor: number; formatted: string; hasPlanCode: boolean };
       USD: { amountMinor: number; formatted: string; hasPlanCode: boolean };
     };
@@ -63,14 +90,18 @@ export interface PaystackSubscriptionRecord {
   planId: PlanId;
   currency: SupportedCurrency;
   status: 'active' | 'non-renewing' | 'attention' | 'cancelled' | 'expired';
+  billingInterval?: 'monthly';
+  paymentProvider?: 'paystack' | null;
   subscriptionCode: string | null;
   customerCode: string | null;
   planCode: string | null;
   lastReference: string | null;
+  lastPaymentDate?: string | null;
   currentPeriodStart: string | null;
   currentPeriodEnd: string | null;
   nextPaymentDate: string | null;
   cancelledAt: string | null;
+  createdAt?: string;
   updatedAt: string;
 }
 
@@ -110,15 +141,27 @@ export interface CloudCalculationItem {
   createdAt: string;
 }
 
+export interface HistoryQuotaSummary {
+  totalSaved: number;
+  limit: number | null;
+  remainingSlots: number | null;
+  limitReached: boolean;
+}
+
 export interface AuthSessionResponse {
   authenticated: boolean;
   user: AuthUser | null;
   profile: UserProfile | null;
   effectivePlan: PlanId;
+  planIdentity?: PlanId;
+  subscriptionState?: SubscriptionState;
+  isSubscriptionExpired?: boolean;
+  expiredAt?: string | null;
   adEligible?: boolean;
   subscriptionVerified?: boolean;
   subscription: PaystackSubscriptionRecord | null;
   usage: UsageSummary;
+  history?: HistoryQuotaSummary;
   detectedCountry: string | null;
   detectedCurrency: SupportedCurrency;
 }
@@ -127,10 +170,15 @@ export interface DashboardResponse {
   user: AuthUser;
   profile: UserProfile;
   effectivePlan: PlanId;
+  planIdentity?: PlanId;
+  subscriptionState?: SubscriptionState;
+  isSubscriptionExpired?: boolean;
+  expiredAt?: string | null;
   adEligible?: boolean;
   subscriptionVerified?: boolean;
   subscription: PaystackSubscriptionRecord | null;
   usage: UsageSummary;
+  history?: HistoryQuotaSummary;
   transactions: PaymentTransactionItem[];
   calculations: CloudCalculationItem[];
 }
@@ -286,6 +334,10 @@ export async function evaluateCalculationOnServer(
   explanation?: CalculationExplanation;
   effectivePlan: PlanId;
   savedCalculation?: CloudCalculationItem | null;
+  historyLimit?: number | null;
+  totalSaved?: number;
+  historyLimitReached?: boolean;
+  historySaveBlocked?: boolean;
   usage: UsageSummary;
 }> {
   return apiRequest('/api/calculations/evaluate', {
@@ -294,10 +346,28 @@ export async function evaluateCalculationOnServer(
   });
 }
 
-export async function fetchCloudHistory(limit = 1000): Promise<{
+export async function fetchCloudHistory(limit?: number | null): Promise<{
   calculations: CloudCalculationItem[];
+  historyLimit?: number | null;
+  totalSaved?: number;
+  historyLimitReached?: boolean;
+  effectivePlan?: PlanId;
 }> {
-  return apiRequest(`/api/calculations/history?limit=${limit}`);
+  const query = typeof limit === 'number' && limit > 0 ? `?limit=${limit}` : '';
+  return apiRequest(`/api/calculations/history${query}`);
+}
+
+export async function deleteCloudHistoryItem(id: string): Promise<{
+  ok: boolean;
+  deletedId: string;
+  totalSaved: number;
+  historyLimit: number | null;
+  historyLimitReached: boolean;
+  effectivePlan: PlanId;
+}> {
+  return apiRequest(`/api/calculations/history/${encodeURIComponent(id)}`, {
+    method: 'DELETE',
+  });
 }
 
 export async function clearCloudHistory(): Promise<void> {
@@ -390,6 +460,10 @@ export async function verifyPaystackTransaction(reference: string): Promise<{
   duplicate?: boolean;
   planId: PaidPlanId;
   currency: SupportedCurrency;
+  effectivePlan?: PlanId;
+  planIdentity?: PlanId;
+  subscriptionState?: SubscriptionState;
+  isSubscriptionExpired?: boolean;
   subscription: PaystackSubscriptionRecord;
   transaction: PaymentTransactionItem;
 }> {
@@ -410,6 +484,10 @@ export async function cancelPaystackSubscription(): Promise<{
   cancelled: boolean;
   subscription: PaystackSubscriptionRecord;
   effectivePlan: PlanId;
+  planIdentity?: PlanId;
+  subscriptionState?: SubscriptionState;
+  isSubscriptionExpired?: boolean;
+  expiredAt?: string | null;
 }> {
   return apiRequest('/api/paystack/cancel', { method: 'POST' });
 }

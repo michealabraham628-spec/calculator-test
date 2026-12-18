@@ -16,11 +16,14 @@ import {
   addOneMonthIso,
   buildInitializePayload,
   buildWebhookEventKey,
+  createDefaultFreeSubscriptionRecord,
   generatePaystackReference,
   getExpectedPlanConfig,
+  getExpiredFeatureErrorMessage,
   getPublicPaystackConfig,
   isAdEligibleForPlan,
   isPaidPlanId,
+  isSubscriptionExpired,
   isValidEmail,
   isValidPaystackReference,
   isValidSubscriptionCode,
@@ -28,8 +31,11 @@ import {
   normalizeEmail,
   processPaystackWebhookEvent,
   resolveEffectivePlan,
+  resolveSubscriptionState,
   sanitizeCallbackUrl,
   validateEnvironmentStartup,
+  verifyPaystackCurrencySupport,
+  verifyPaystackPlanWithApi,
   verifyPaystackTransactionData,
   verifyWebhookSignature,
   type PaystackSubscriptionRecord,
@@ -62,13 +68,21 @@ import {
 } from './src/utils/calculator.ts';
 import { buildCalculationExplanation } from './src/utils/explanations.ts';
 import {
+  createDefaultPriceOptions,
   createDefaultWorkspace,
   evaluateBusinessTool,
   evaluateFinancialTool,
+  getReportingPeriodMeta,
   isBusinessToolId,
   isFinancialToolId,
+  normalizeWorkspaceData,
+  syncWorkspaceWithProject,
+  type ReportingPeriodId,
   type SmartWorkspaceData,
+  type WorkspacePriceOption,
   type WorkspaceProduct,
+  type WorkspaceProject,
+  type WorkspaceSavedCalculation,
   type WorkspaceScenario,
 } from './src/utils/financialTools.ts';
 
@@ -81,10 +95,12 @@ const PORT = Number(process.env.PORT) || 3000;
 const PAYSTACK_API_BASE = 'https://api.paystack.co';
 
 const PLAN_LIMITS = {
-  free: 5,
-  pro: 100,
+  free: null,
+  pro: null,
   business: null,
 } as const;
+
+const FREE_HISTORY_LIMIT = 10;
 
 export interface ServerDependencies {
   env?: Record<string, string | undefined>;
@@ -131,22 +147,51 @@ export function createNumeraApp(deps: ServerDependencies = {}): {
   app.set('trust proxy', 1);
 
   const resolveSubscriptionForUser = async (
-    user: AuthUser
-  ): Promise<PaystackSubscriptionRecord | null> => {
-    const byUser = await dataStore.getSubscriptionByUserId(user.id);
-    if (byUser) return byUser;
-
-    const byEmail = await dataStore.getSubscriptionByEmail(user.email);
-    if (byEmail && !byEmail.userId) {
-      const linked: PaystackSubscriptionRecord = {
-        ...byEmail,
-        userId: user.id,
-        updatedAt: new Date().toISOString(),
-      };
-      await dataStore.upsertSubscription(linked);
-      return linked;
+    user: AuthUser,
+    fallbackCurrency: SupportedCurrency = 'USD'
+  ): Promise<PaystackSubscriptionRecord> => {
+    let record = await dataStore.getSubscriptionByUserId(user.id);
+    if (!record) {
+      const byEmail = await dataStore.getSubscriptionByEmail(user.email);
+      if (byEmail) {
+        if (!byEmail.userId) {
+          record = await dataStore.upsertSubscription({
+            ...byEmail,
+            userId: user.id,
+            updatedAt: new Date().toISOString(),
+          });
+        } else {
+          record = byEmail;
+        }
+      }
     }
-    return byEmail;
+
+    if (!record) {
+      record = await dataStore.upsertSubscription(
+        createDefaultFreeSubscriptionRecord({
+          email: user.email,
+          userId: user.id,
+          currency: fallbackCurrency,
+        })
+      );
+      return record;
+    }
+
+    // Retain plan identity (Pro or Business) when a paid subscription expires or is cancelled.
+    // Never convert planId to 'free' or delete any calculations, projects, or workspace data.
+    if (record.planId !== 'free' && isSubscriptionExpired(record)) {
+      const targetStatus = record.status === 'cancelled' ? 'cancelled' : 'expired';
+      if (record.status !== targetStatus || record.nextPaymentDate !== null) {
+        record = await dataStore.upsertSubscription({
+          ...record,
+          status: targetStatus,
+          nextPaymentDate: null,
+          updatedAt: new Date().toISOString(),
+        });
+      }
+    }
+
+    return record;
   };
 
   const ensureProfileForUser = async (
@@ -312,12 +357,70 @@ export function createNumeraApp(deps: ServerDependencies = {}): {
 
       const outcome = processPaystackWebhookEvent(parsedEvent, config, existing);
 
+      let resolvedTxUserId: string | null = existing?.userId ?? null;
+      const metaObj =
+        typeof dataObj.metadata === 'object' && dataObj.metadata !== null
+          ? (dataObj.metadata as Record<string, unknown>)
+          : null;
+      if (!resolvedTxUserId && typeof metaObj?.userId === 'string' && metaObj.userId.trim()) {
+        resolvedTxUserId = metaObj.userId.trim();
+      }
+
       try {
-        if (outcome.transactionUpdate) {
-          const txUpdate = outcome.transactionUpdate;
-          const existingTx = await dataStore.getTransactionByReference(txUpdate.reference);
+        const txUpdate = outcome.transactionUpdate;
+        const existingTx = txUpdate
+          ? await dataStore.getTransactionByReference(txUpdate.reference)
+          : null;
+
+        if (!resolvedTxUserId && existingTx?.userId) {
+          resolvedTxUserId = existingTx.userId;
+        }
+        if (!resolvedTxUserId && customerEmail) {
+          const matchedProfile = await dataStore.getProfileByEmail(customerEmail);
+          if (matchedProfile?.id) {
+            resolvedTxUserId = matchedProfile.id;
+          }
+        }
+
+        const alreadyVerifiedSuccess =
+          eventName === 'charge.success' && existingTx?.status === 'success';
+
+        if (alreadyVerifiedSuccess) {
+          if (
+            existing &&
+            outcome.record &&
+            ((!existing.subscriptionCode && outcome.record.subscriptionCode) ||
+              (!existing.customerCode && outcome.record.customerCode) ||
+              (!existing.userId && resolvedTxUserId))
+          ) {
+            await dataStore.upsertSubscription({
+              ...existing,
+              userId: existing.userId ?? resolvedTxUserId ?? null,
+              subscriptionCode: existing.subscriptionCode ?? outcome.record.subscriptionCode,
+              customerCode: existing.customerCode ?? outcome.record.customerCode,
+              updatedAt: new Date().toISOString(),
+            });
+          }
+
+          await dataStore.recordWebhookEvent({
+            eventKey,
+            eventType: eventName,
+            reference:
+              typeof dataObj.reference === 'string' ? dataObj.reference.trim() : null,
+            email: customerEmail,
+            payloadHash,
+            status: 'ignored',
+            processedAt: new Date().toISOString(),
+          });
+
+          res.status(200).json({ received: true, duplicate: true });
+          return;
+        }
+
+        if (txUpdate) {
           if (existingTx) {
             await dataStore.updateTransactionByReference(txUpdate.reference, {
+              userId: existingTx.userId ?? resolvedTxUserId ?? null,
               paidAmountMinor: txUpdate.paidAmountMinor,
               status: txUpdate.status,
               failureReason: txUpdate.failureReason,
@@ -327,7 +430,7 @@ export function createNumeraApp(deps: ServerDependencies = {}): {
           } else {
             await dataStore.createPendingTransaction({
               reference: txUpdate.reference,
-              userId: existing?.userId ?? null,
+              userId: resolvedTxUserId,
               email: txUpdate.email,
               planId: txUpdate.planId,
               currency: txUpdate.currency,
@@ -346,7 +449,11 @@ export function createNumeraApp(deps: ServerDependencies = {}): {
         }
 
         if (outcome.action === 'upsert_subscription' && outcome.record) {
-          const savedSub = await dataStore.upsertSubscription(outcome.record);
+          const recordToSave: PaystackSubscriptionRecord =
+            !outcome.record.userId && resolvedTxUserId
+              ? { ...outcome.record, userId: resolvedTxUserId }
+              : outcome.record;
+          const savedSub = await dataStore.upsertSubscription(recordToSave);
           if (outcome.resetMonthlyUsage && savedSub.userId) {
             await dataStore.resetMonthlyUsage(
               savedSub.userId,
@@ -389,12 +496,16 @@ export function createNumeraApp(deps: ServerDependencies = {}): {
     });
   });
 
-  // Public runtime config + server-side country/currency detection
-  const sendPublicConfig = (req: Request, res: Response) => {
+  // Public runtime config + server-side country/currency detection + live Paystack plan verification
+  const sendPublicConfig = async (req: Request, res: Response) => {
     const config = loadPaystackConfig(env);
     const detected = detectCountryAndCurrency(req.headers);
+    const forceRefresh = req.query.refresh === '1';
+    const currencyVerification = await verifyPaystackCurrencySupport(config, fetchImpl, {
+      useCache: !forceRefresh && fetchImpl === fetch,
+    });
     res.json({
-      ...getPublicPaystackConfig(config),
+      ...getPublicPaystackConfig(config, currencyVerification),
       authConfigured: Boolean(authClient),
       detectedCountry: detected.countryCode,
       detectedCurrency: detected.currency,
@@ -464,6 +575,9 @@ export function createNumeraApp(deps: ServerDependencies = {}): {
           .catch(() => {
             // Non-fatal if profile table migration pending
           });
+        await resolveSubscriptionForUser(activeUser, detected.currency).catch(() => {
+          // Non-fatal if subscription table migration pending
+        });
       }
 
       setAuthCookies(req, res, session);
@@ -508,14 +622,22 @@ export function createNumeraApp(deps: ServerDependencies = {}): {
 
       setAuthCookies(req, res, session);
       const profile = await ensureProfileForUser(session.user, req).catch(() => null);
-      const subscription = await resolveSubscriptionForUser(session.user).catch(() => null);
-      const effectivePlan = resolveEffectivePlan(subscription);
+      const detected = detectCountryAndCurrency(req.headers);
+      const subscription = await resolveSubscriptionForUser(
+        session.user,
+        profile?.preferredCurrency ?? detected.currency
+      ).catch(() => null);
+      const subState = resolveSubscriptionState(subscription);
 
       res.json({
         authenticated: true,
         user: session.user,
         profile,
-        effectivePlan,
+        effectivePlan: subState.effectivePlan,
+        planIdentity: subState.planIdentity,
+        subscriptionState: subState.state,
+        isSubscriptionExpired: subState.isExpired,
+        expiredAt: subState.expiredAt,
       });
     } catch (err) {
       if (err instanceof SupabaseAuthError) {
@@ -582,7 +704,11 @@ export function createNumeraApp(deps: ServerDependencies = {}): {
           type,
         });
         setAuthCookies(req, res, session);
-        await ensureProfileForUser(session.user, req).catch(() => null);
+        const profile = await ensureProfileForUser(session.user, req).catch(() => null);
+        await resolveSubscriptionForUser(
+          session.user,
+          profile?.preferredCurrency ?? 'USD'
+        ).catch(() => null);
         res.json({
           authenticated: true,
           user: session.user,
@@ -600,7 +726,11 @@ export function createNumeraApp(deps: ServerDependencies = {}): {
           refreshToken: cleanRefresh,
           expiresIn: 3600,
         });
-        await ensureProfileForUser(user, req).catch(() => null);
+        const profile = await ensureProfileForUser(user, req).catch(() => null);
+        await resolveSubscriptionForUser(
+          user,
+          profile?.preferredCurrency ?? 'USD'
+        ).catch(() => null);
         res.json({
           authenticated: true,
           user,
@@ -680,8 +810,14 @@ export function createNumeraApp(deps: ServerDependencies = {}): {
         usage: {
           used: guestUsed,
           limit: PLAN_LIMITS.free,
-          remaining: Math.max(0, PLAN_LIMITS.free - guestUsed),
+          remaining: null,
           periodKey: getCurrentPeriodKey(),
+        },
+        history: {
+          totalSaved: 0,
+          limit: FREE_HISTORY_LIMIT,
+          remainingSlots: FREE_HISTORY_LIMIT,
+          limitReached: false,
         },
         detectedCountry: detected.countryCode,
         detectedCurrency: detected.currency,
@@ -691,17 +827,24 @@ export function createNumeraApp(deps: ServerDependencies = {}): {
 
     try {
       const profile = await ensureProfileForUser(user, req);
-      const subscription = await resolveSubscriptionForUser(user);
-      const effectivePlan = resolveEffectivePlan(subscription);
+      const subscription = await resolveSubscriptionForUser(user, profile.preferredCurrency);
+      const subState = resolveSubscriptionState(subscription);
+      const effectivePlan = subState.effectivePlan;
       const periodKey = getUsagePeriodKey(subscription);
       const used = await dataStore.getMonthlyUsage(user.id, periodKey);
       const limit = PLAN_LIMITS[effectivePlan];
+      const totalSaved = await dataStore.countCalculations(user.id, user.email);
+      const historyLimit = effectivePlan === 'free' ? FREE_HISTORY_LIMIT : null;
 
       res.json({
         authenticated: true,
         user,
         profile,
         effectivePlan,
+        planIdentity: subState.planIdentity,
+        subscriptionState: subState.state,
+        isSubscriptionExpired: subState.isExpired,
+        expiredAt: subState.expiredAt,
         adEligible: isAdEligibleForPlan(effectivePlan),
         subscriptionVerified: true,
         subscription,
@@ -710,6 +853,13 @@ export function createNumeraApp(deps: ServerDependencies = {}): {
           limit,
           remaining: limit === null ? null : Math.max(0, limit - used),
           periodKey,
+        },
+        history: {
+          totalSaved,
+          limit: historyLimit,
+          remainingSlots:
+            historyLimit === null ? null : Math.max(0, historyLimit - totalSaved),
+          limitReached: historyLimit !== null && totalSaved >= historyLimit,
         },
         detectedCountry: detected.countryCode,
         detectedCurrency: profile.preferredCurrency ?? detected.currency,
@@ -720,14 +870,24 @@ export function createNumeraApp(deps: ServerDependencies = {}): {
         user,
         profile: null,
         effectivePlan: 'free',
+        planIdentity: 'free',
+        subscriptionState: 'free',
+        isSubscriptionExpired: false,
+        expiredAt: null,
         adEligible: false,
         subscriptionVerified: false,
         subscription: null,
         usage: {
           used: 0,
           limit: PLAN_LIMITS.free,
-          remaining: PLAN_LIMITS.free,
+          remaining: null,
           periodKey: getCurrentPeriodKey(),
+        },
+        history: {
+          totalSaved: 0,
+          limit: FREE_HISTORY_LIMIT,
+          remainingSlots: FREE_HISTORY_LIMIT,
+          limitReached: false,
         },
         detectedCountry: detected.countryCode,
         detectedCurrency: detected.currency,
@@ -749,11 +909,23 @@ export function createNumeraApp(deps: ServerDependencies = {}): {
 
     try {
       const current = await ensureProfileForUser(user, req);
+      const nowIso = new Date().toISOString();
       const updated = await dataStore.upsertProfile({
         ...current,
         preferredCurrency: normalized,
-        updatedAt: new Date().toISOString(),
+        updatedAt: nowIso,
       });
+
+      // Keep Free default subscription currency aligned without touching paid subscriptions
+      const sub = await resolveSubscriptionForUser(user, normalized);
+      if (sub.planId === 'free' && sub.currency !== normalized) {
+        await dataStore.upsertSubscription({
+          ...sub,
+          currency: normalized,
+          updatedAt: nowIso,
+        });
+      }
+
       res.json({ profile: updated });
     } catch {
       res.status(500).json({ error: 'Unable to save currency preference.' });
@@ -764,21 +936,28 @@ export function createNumeraApp(deps: ServerDependencies = {}): {
     const user = req.authUser!;
     try {
       const profile = await ensureProfileForUser(user, req);
-      const subscription = await resolveSubscriptionForUser(user);
-      const effectivePlan = resolveEffectivePlan(subscription);
+      const subscription = await resolveSubscriptionForUser(user, profile.preferredCurrency);
+      const subState = resolveSubscriptionState(subscription);
+      const effectivePlan = subState.effectivePlan;
       const periodKey = getUsagePeriodKey(subscription);
       const used = await dataStore.getMonthlyUsage(user.id, periodKey);
       const limit = PLAN_LIMITS[effectivePlan];
       const transactions = await dataStore.listTransactionsByUser(user.id, user.email, 30);
+      const totalSaved = await dataStore.countCalculations(user.id, user.email);
+      const historyLimit = effectivePlan === 'free' ? FREE_HISTORY_LIMIT : null;
       const calculations =
         effectivePlan === 'pro' || effectivePlan === 'business'
-          ? await dataStore.listCalculations(user.id, user.email, 500)
-          : [];
+          ? await dataStore.listCalculations(user.id, user.email, null)
+          : await dataStore.listCalculations(user.id, user.email, FREE_HISTORY_LIMIT);
 
       res.json({
         user,
         profile,
         effectivePlan,
+        planIdentity: subState.planIdentity,
+        subscriptionState: subState.state,
+        isSubscriptionExpired: subState.isExpired,
+        expiredAt: subState.expiredAt,
         adEligible: isAdEligibleForPlan(effectivePlan),
         subscriptionVerified: true,
         subscription,
@@ -787,6 +966,13 @@ export function createNumeraApp(deps: ServerDependencies = {}): {
           limit,
           remaining: limit === null ? null : Math.max(0, limit - used),
           periodKey,
+        },
+        history: {
+          totalSaved,
+          limit: historyLimit,
+          remainingSlots:
+            historyLimit === null ? null : Math.max(0, historyLimit - totalSaved),
+          limitReached: historyLimit !== null && totalSaved >= historyLimit,
         },
         transactions,
         calculations,
@@ -830,22 +1016,6 @@ export function createNumeraApp(deps: ServerDependencies = {}): {
 
       const cookies = parseCookieHeader(req.get('cookie'));
       const used = readGuestQuotaFromCookies(cookies, sessionSecret);
-      const limit = PLAN_LIMITS.free;
-
-      if (used >= limit) {
-        res.status(403).json({
-          error: 'Free calculation limit reached. Create an account or upgrade to continue.',
-          limitReached: true,
-          effectivePlan: 'free',
-          usage: {
-            used,
-            limit,
-            remaining: 0,
-            periodKey: getCurrentPeriodKey(),
-          },
-        });
-        return;
-      }
 
       const evalResult = evaluateExpression(expression, {
         allowScientific: false,
@@ -869,10 +1039,11 @@ export function createNumeraApp(deps: ServerDependencies = {}): {
           detailLevel: 'standard',
         }),
         effectivePlan: 'free',
+        historyLimit: FREE_HISTORY_LIMIT,
         usage: {
           used: nextUsed,
-          limit,
-          remaining: Math.max(0, limit - nextUsed),
+          limit: PLAN_LIMITS.free,
+          remaining: null,
           periodKey: getCurrentPeriodKey(),
         },
       });
@@ -881,14 +1052,20 @@ export function createNumeraApp(deps: ServerDependencies = {}): {
 
     try {
       const subscription = await resolveSubscriptionForUser(user);
-      const effectivePlan = resolveEffectivePlan(subscription);
+      const subState = resolveSubscriptionState(subscription);
+      const effectivePlan = subState.effectivePlan;
       const canUseScientific = effectivePlan === 'pro' || effectivePlan === 'business';
 
       if (isScientificExpr && !canUseScientific) {
         res.status(403).json({
-          error:
-            'Scientific calculator functions (sin, cos, tan, log, ln, exponents) require a Pro or Business plan.',
+          error: getExpiredFeatureErrorMessage(
+            subState,
+            'Scientific calculator functions (sin, cos, tan, log, ln, exponents) require a Pro or Business plan.'
+          ),
           upgradeRequired: true,
+          subscriptionExpired: subState.isExpired,
+          planIdentity: subState.planIdentity,
+          subscriptionState: subState.state,
           effectivePlan,
         });
         return;
@@ -901,9 +1078,7 @@ export function createNumeraApp(deps: ServerDependencies = {}): {
       if (limit !== null && used >= limit) {
         res.status(403).json({
           error:
-            effectivePlan === 'pro'
-              ? 'Monthly Pro limit reached (100 of 100 calculations). Upgrade to Business for unlimited.'
-              : 'Free limit reached (5 of 5 calculations). Upgrade to Pro or Business to continue.',
+            `Monthly plan limit reached (${used} of ${limit} calculations). Upgrade for unlimited.`,
           limitReached: true,
           effectivePlan,
           usage: {
@@ -927,6 +1102,9 @@ export function createNumeraApp(deps: ServerDependencies = {}): {
 
       const nextUsed = await dataStore.incrementMonthlyUsage(user.id, periodKey);
       let savedRecord = null;
+      let historySaveBlocked = false;
+      let totalSaved = await dataStore.countCalculations(user.id, user.email);
+
       if (canUseScientific) {
         savedRecord = await dataStore.insertCalculation({
           userId: user.id,
@@ -934,7 +1112,32 @@ export function createNumeraApp(deps: ServerDependencies = {}): {
           expression: expression.trim(),
           result: evalResult.formatted,
         });
+        totalSaved += 1;
+      } else if (totalSaved < FREE_HISTORY_LIMIT) {
+        try {
+          savedRecord = await dataStore.insertCalculation({
+            userId: user.id,
+            email: user.email,
+            expression: expression.trim(),
+            result: evalResult.formatted,
+          });
+          totalSaved += 1;
+        } catch (insertErr) {
+          const msg = insertErr instanceof Error ? insertErr.message : '';
+          if (msg.includes('FREE_HISTORY_LIMIT_REACHED')) {
+            historySaveBlocked = true;
+            totalSaved = await dataStore.countCalculations(user.id, user.email);
+          } else {
+            throw insertErr;
+          }
+        }
+      } else {
+        historySaveBlocked = true;
       }
+
+      const historyLimit = canUseScientific ? null : FREE_HISTORY_LIMIT;
+      const historyLimitReached =
+        historyLimit !== null && totalSaved >= historyLimit;
 
       res.json({
         ok: true,
@@ -948,6 +1151,10 @@ export function createNumeraApp(deps: ServerDependencies = {}): {
         }),
         effectivePlan,
         savedCalculation: savedRecord,
+        historyLimit,
+        totalSaved,
+        historyLimitReached,
+        historySaveBlocked,
         usage: {
           used: nextUsed,
           limit,
@@ -964,20 +1171,170 @@ export function createNumeraApp(deps: ServerDependencies = {}): {
     const user = req.authUser!;
     try {
       const subscription = await resolveSubscriptionForUser(user);
-      const effectivePlan = resolveEffectivePlan(subscription);
+      const subState = resolveSubscriptionState(subscription);
+      const effectivePlan = subState.effectivePlan;
+      const rawLimit = Number(req.query.limit);
+      const totalSaved = await dataStore.countCalculations(user.id, user.email);
+
       if (effectivePlan === 'free') {
-        res.status(403).json({
-          error: 'Cloud calculation history is a Pro and Business plan feature.',
+        const freeLimit =
+          Number.isInteger(rawLimit) && rawLimit > 0
+            ? Math.min(FREE_HISTORY_LIMIT, rawLimit)
+            : FREE_HISTORY_LIMIT;
+        const calculations = await dataStore.listCalculations(user.id, user.email, freeLimit);
+        res.json({
+          calculations,
+          historyLimit: FREE_HISTORY_LIMIT,
+          totalSaved,
+          historyLimitReached: totalSaved >= FREE_HISTORY_LIMIT,
+          effectivePlan,
+          planIdentity: subState.planIdentity,
+          subscriptionState: subState.state,
+          isSubscriptionExpired: subState.isExpired,
         });
         return;
       }
-      const rawLimit = Number(req.query.limit);
-      const limit =
-        Number.isInteger(rawLimit) && rawLimit > 0 ? Math.min(2000, rawLimit) : 1000;
-      const calculations = await dataStore.listCalculations(user.id, user.email, limit);
-      res.json({ calculations });
+
+      const paidLimit =
+        Number.isInteger(rawLimit) && rawLimit > 0 ? Math.min(10000, rawLimit) : null;
+      const calculations = await dataStore.listCalculations(user.id, user.email, paidLimit);
+      res.json({
+        calculations,
+        historyLimit: null,
+        totalSaved,
+        historyLimitReached: false,
+        effectivePlan,
+        planIdentity: subState.planIdentity,
+        subscriptionState: subState.state,
+        isSubscriptionExpired: subState.isExpired,
+      });
     } catch {
       res.status(500).json({ error: 'Unable to load calculation history.' });
+    }
+  });
+
+  app.post('/api/calculations/history', requireAuth, async (req: RequestWithAuth, res: Response) => {
+    const user = req.authUser!;
+    const body = typeof req.body === 'object' && req.body !== null ? req.body : {};
+    const { expression, result } = body as {
+      expression?: unknown;
+      result?: unknown;
+    };
+
+    if (typeof expression !== 'string' || !expression.trim() || expression.length > 500) {
+      res.status(400).json({ error: 'Valid calculation expression is required.' });
+      return;
+    }
+    if (typeof result !== 'string' || !result.trim() || result.length > 200) {
+      res.status(400).json({ error: 'Valid calculation result is required.' });
+      return;
+    }
+
+    try {
+      const subscription = await resolveSubscriptionForUser(user);
+      const subState = resolveSubscriptionState(subscription);
+      const effectivePlan = subState.effectivePlan;
+
+      if (effectivePlan === 'free' && usesScientificFeatures(expression)) {
+        res.status(403).json({
+          error: getExpiredFeatureErrorMessage(
+            subState,
+            'Scientific calculator functions require a Pro or Business plan.'
+          ),
+          upgradeRequired: true,
+          subscriptionExpired: subState.isExpired,
+          planIdentity: subState.planIdentity,
+          subscriptionState: subState.state,
+          effectivePlan,
+        });
+        return;
+      }
+
+      const totalSaved = await dataStore.countCalculations(user.id, user.email);
+      if (effectivePlan === 'free' && totalSaved >= FREE_HISTORY_LIMIT) {
+        res.status(403).json({
+          error:
+            'Free plan history limit reached (10 of 10 saved records). Delete an old saved record to create space or upgrade to Pro for unlimited history.',
+          historyLimitReached: true,
+          historyLimit: FREE_HISTORY_LIMIT,
+          totalSaved,
+          upgradeRequired: true,
+          effectivePlan,
+        });
+        return;
+      }
+
+      let created;
+      try {
+        created = await dataStore.insertCalculation({
+          userId: user.id,
+          email: user.email,
+          expression: expression.trim(),
+          result: result.trim(),
+        });
+      } catch (insertErr) {
+        const msg = insertErr instanceof Error ? insertErr.message : '';
+        if (msg.includes('FREE_HISTORY_LIMIT_REACHED')) {
+          const currentTotal = await dataStore.countCalculations(user.id, user.email);
+          res.status(403).json({
+            error:
+              'Free plan history limit reached (10 of 10 saved records). Delete an old saved record to create space or upgrade to Pro for unlimited history.',
+            historyLimitReached: true,
+            historyLimit: FREE_HISTORY_LIMIT,
+            totalSaved: currentTotal,
+            upgradeRequired: true,
+            effectivePlan: 'free',
+          });
+          return;
+        }
+        throw insertErr;
+      }
+
+      const nextTotal = totalSaved + 1;
+      const historyLimit = effectivePlan === 'free' ? FREE_HISTORY_LIMIT : null;
+      res.status(201).json({
+        ok: true,
+        calculation: created,
+        totalSaved: nextTotal,
+        historyLimit,
+        historyLimitReached: historyLimit !== null && nextTotal >= historyLimit,
+        effectivePlan,
+      });
+    } catch {
+      res.status(500).json({ error: 'Unable to save calculation history record.' });
+    }
+  });
+
+  app.delete('/api/calculations/history/:id', requireAuth, async (req: RequestWithAuth, res: Response) => {
+    const user = req.authUser!;
+    const rawId = typeof req.params.id === 'string' ? req.params.id.trim() : '';
+    if (!rawId || rawId.length > 128) {
+      res.status(400).json({ error: 'Valid calculation record ID is required.' });
+      return;
+    }
+
+    try {
+      const deleted = await dataStore.deleteCalculationById(rawId, user.id, user.email);
+      if (!deleted) {
+        res.status(404).json({ error: 'Saved calculation record not found.' });
+        return;
+      }
+
+      const subscription = await resolveSubscriptionForUser(user);
+      const effectivePlan = resolveEffectivePlan(subscription);
+      const totalSaved = await dataStore.countCalculations(user.id, user.email);
+      const historyLimit = effectivePlan === 'free' ? FREE_HISTORY_LIMIT : null;
+
+      res.json({
+        ok: true,
+        deletedId: rawId,
+        totalSaved,
+        historyLimit,
+        historyLimitReached: historyLimit !== null && totalSaved >= historyLimit,
+        effectivePlan,
+      });
+    } catch {
+      res.status(500).json({ error: 'Unable to delete calculation record.' });
     }
   });
 
@@ -985,7 +1342,7 @@ export function createNumeraApp(deps: ServerDependencies = {}): {
     const user = req.authUser!;
     try {
       await dataStore.clearCalculations(user.id, user.email);
-      res.json({ ok: true });
+      res.json({ ok: true, totalSaved: 0, historyLimitReached: false });
     } catch {
       res.status(500).json({ error: 'Unable to clear calculation history.' });
     }
@@ -1009,11 +1366,18 @@ export function createNumeraApp(deps: ServerDependencies = {}): {
 
     try {
       const subscription = await resolveSubscriptionForUser(user);
-      const effectivePlan = resolveEffectivePlan(subscription);
+      const subState = resolveSubscriptionState(subscription);
+      const effectivePlan = subState.effectivePlan;
       if (effectivePlan !== 'pro' && effectivePlan !== 'business') {
         res.status(403).json({
-          error: 'Advanced financial calculators require a Pro or Business subscription.',
+          error: getExpiredFeatureErrorMessage(
+            subState,
+            'Advanced financial calculators require a Pro or Business subscription.'
+          ),
           upgradeRequired: true,
+          subscriptionExpired: subState.isExpired,
+          planIdentity: subState.planIdentity,
+          subscriptionState: subState.state,
           effectivePlan,
         });
         return;
@@ -1037,11 +1401,16 @@ export function createNumeraApp(deps: ServerDependencies = {}): {
       let savedCalculation = null;
       if (saveToHistory === true) {
         const primaryMetric = evaluated.metrics[0];
+        const rawResult = primaryMetric?.value ?? evaluated.summary.slice(0, 60);
+        const resultWithCurrency =
+          rawResult.includes('₦') || rawResult.includes('$')
+            ? rawResult
+            : `${rawResult} (${currency})`;
         savedCalculation = await dataStore.insertCalculation({
           userId: user.id,
           email: user.email,
-          expression: `${evaluated.title} (${primaryMetric?.label ?? 'Result'})`,
-          result: primaryMetric?.value ?? evaluated.summary.slice(0, 60),
+          expression: `${evaluated.title} (${primaryMetric?.label ?? 'Result'} · ${currency})`,
+          result: resultWithCurrency,
         });
       }
 
@@ -1074,11 +1443,18 @@ export function createNumeraApp(deps: ServerDependencies = {}): {
 
     try {
       const subscription = await resolveSubscriptionForUser(user);
-      const effectivePlan = resolveEffectivePlan(subscription);
+      const subState = resolveSubscriptionState(subscription);
+      const effectivePlan = subState.effectivePlan;
       if (effectivePlan !== 'business') {
         res.status(403).json({
-          error: 'Business calculators require a Business subscription.',
+          error: getExpiredFeatureErrorMessage(
+            subState,
+            'Business calculators require a Business subscription.'
+          ),
           upgradeRequired: true,
+          subscriptionExpired: subState.isExpired,
+          planIdentity: subState.planIdentity,
+          subscriptionState: subState.state,
           effectivePlan,
         });
         return;
@@ -1102,11 +1478,16 @@ export function createNumeraApp(deps: ServerDependencies = {}): {
       let savedCalculation = null;
       if (saveToHistory === true) {
         const primaryMetric = evaluated.metrics[0];
+        const rawResult = primaryMetric?.value ?? evaluated.summary.slice(0, 60);
+        const resultWithCurrency =
+          rawResult.includes('₦') || rawResult.includes('$')
+            ? rawResult
+            : `${rawResult} (${currency})`;
         savedCalculation = await dataStore.insertCalculation({
           userId: user.id,
           email: user.email,
-          expression: `${evaluated.title} (${primaryMetric?.label ?? 'Result'})`,
-          result: primaryMetric?.value ?? evaluated.summary.slice(0, 60),
+          expression: `${evaluated.title} (${primaryMetric?.label ?? 'Result'} · ${currency})`,
+          result: resultWithCurrency,
         });
       }
 
@@ -1125,18 +1506,25 @@ export function createNumeraApp(deps: ServerDependencies = {}): {
     const user = req.authUser!;
     try {
       const subscription = await resolveSubscriptionForUser(user);
-      const effectivePlan = resolveEffectivePlan(subscription);
+      const subState = resolveSubscriptionState(subscription);
+      const effectivePlan = subState.effectivePlan;
       if (effectivePlan !== 'business') {
         res.status(403).json({
-          error: 'Smart Workspace requires a Business subscription.',
+          error: getExpiredFeatureErrorMessage(
+            subState,
+            'Smart Workspace requires a Business subscription.'
+          ),
           upgradeRequired: true,
+          subscriptionExpired: subState.isExpired,
+          planIdentity: subState.planIdentity,
+          subscriptionState: subState.state,
           effectivePlan,
         });
         return;
       }
 
       const existing = await dataStore.getBusinessWorkspace(user.id);
-      const workspace = existing?.workspace ?? createDefaultWorkspace();
+      const workspace = normalizeWorkspaceData(existing?.workspace ?? createDefaultWorkspace());
       res.json({
         workspace,
         persisted: Boolean(existing),
@@ -1151,11 +1539,18 @@ export function createNumeraApp(deps: ServerDependencies = {}): {
     const user = req.authUser!;
     try {
       const subscription = await resolveSubscriptionForUser(user);
-      const effectivePlan = resolveEffectivePlan(subscription);
+      const subState = resolveSubscriptionState(subscription);
+      const effectivePlan = subState.effectivePlan;
       if (effectivePlan !== 'business') {
         res.status(403).json({
-          error: 'Smart Workspace requires a Business subscription.',
+          error: getExpiredFeatureErrorMessage(
+            subState,
+            'Smart Workspace requires a Business subscription.'
+          ),
           upgradeRequired: true,
+          subscriptionExpired: subState.isExpired,
+          planIdentity: subState.planIdentity,
+          subscriptionState: subState.state,
           effectivePlan,
         });
         return;
@@ -1168,117 +1563,349 @@ export function createNumeraApp(deps: ServerDependencies = {}): {
         return;
       }
       const wsObj = rawWs as Record<string, unknown>;
-      const businessName =
-        typeof wsObj.businessName === 'string' && wsObj.businessName.trim()
-          ? wsObj.businessName.trim().slice(0, 80)
-          : 'My Business Workspace';
-      const monthlyFixedOverhead = Number(wsObj.monthlyFixedOverhead ?? 0);
-      const taxRatePct = Number(wsObj.taxRatePct ?? 0);
-      if (
-        !Number.isFinite(monthlyFixedOverhead) ||
-        monthlyFixedOverhead < 0 ||
-        monthlyFixedOverhead > 1e12 ||
-        !Number.isFinite(taxRatePct) ||
-        taxRatePct < 0 ||
-        taxRatePct > 100
-      ) {
-        res.status(400).json({ error: 'Overhead and tax rate must be valid non-negative numbers.' });
-        return;
-      }
-
-      const rawProducts = Array.isArray(wsObj.products) ? wsObj.products.slice(0, 50) : [];
-      const products: WorkspaceProduct[] = [];
-      for (let i = 0; i < rawProducts.length; i += 1) {
-        const item = rawProducts[i];
-        if (typeof item !== 'object' || item === null) continue;
-        const p = item as Record<string, unknown>;
-        const name =
-          typeof p.name === 'string' && p.name.trim()
-            ? p.name.trim().slice(0, 60)
-            : `Product ${i + 1}`;
-        const unitCost = Number(p.unitCost ?? 0);
-        const sellingPrice = Number(p.sellingPrice ?? 0);
-        const monthlyUnits = Number(p.monthlyUnits ?? 0);
-        const allocatedOverhead = Number(p.allocatedOverhead ?? 0);
-        if (
-          !Number.isFinite(unitCost) ||
-          unitCost < 0 ||
-          !Number.isFinite(sellingPrice) ||
-          sellingPrice < 0 ||
-          !Number.isFinite(monthlyUnits) ||
-          monthlyUnits < 0 ||
-          !Number.isFinite(allocatedOverhead) ||
-          allocatedOverhead < 0
-        ) {
-          res.status(400).json({ error: `Product "${name}" has invalid numeric values.` });
-          return;
-        }
-        products.push({
-          id:
-            typeof p.id === 'string' && p.id.trim()
-              ? p.id.trim().slice(0, 40)
-              : `prod_${i + 1}`,
-          name,
-          unitCost,
-          sellingPrice,
-          monthlyUnits,
-          allocatedOverhead,
-        });
-      }
-
-      const rawScenarios = Array.isArray(wsObj.scenarios) ? wsObj.scenarios.slice(0, 20) : [];
-      const scenarios: WorkspaceScenario[] = [];
-      for (let i = 0; i < rawScenarios.length; i += 1) {
-        const item = rawScenarios[i];
-        if (typeof item !== 'object' || item === null) continue;
-        const s = item as Record<string, unknown>;
-        const name =
-          typeof s.name === 'string' && s.name.trim()
-            ? s.name.trim().slice(0, 60)
-            : `Scenario ${i + 1}`;
-        const priceChangePct = Number(s.priceChangePct ?? 0);
-        const costChangePct = Number(s.costChangePct ?? 0);
-        const volumeChangePct = Number(s.volumeChangePct ?? 0);
-        const overheadChangePct = Number(s.overheadChangePct ?? 0);
-        if (
-          !Number.isFinite(priceChangePct) ||
-          priceChangePct < -100 ||
-          priceChangePct > 1000 ||
-          !Number.isFinite(costChangePct) ||
-          costChangePct < -100 ||
-          costChangePct > 1000 ||
-          !Number.isFinite(volumeChangePct) ||
-          volumeChangePct < -100 ||
-          volumeChangePct > 1000 ||
-          !Number.isFinite(overheadChangePct) ||
-          overheadChangePct < -100 ||
-          overheadChangePct > 1000
-        ) {
-          res.status(400).json({ error: `Scenario "${name}" has out-of-range percentage values.` });
-          return;
-        }
-        scenarios.push({
-          id:
-            typeof s.id === 'string' && s.id.trim()
-              ? s.id.trim().slice(0, 40)
-              : `scen_${i + 1}`,
-          name,
-          priceChangePct,
-          costChangePct,
-          volumeChangePct,
-          overheadChangePct,
-        });
-      }
-
       const nowIso = new Date().toISOString();
-      const sanitizedWorkspace: SmartWorkspaceData = {
-        businessName,
-        monthlyFixedOverhead,
-        taxRatePct,
-        products,
-        scenarios,
-        updatedAt: nowIso,
+
+      const sanitizeProductsList = (rawList: unknown): { ok: true; items: WorkspaceProduct[] } | { ok: false; error: string } => {
+        const rawProducts = Array.isArray(rawList) ? rawList.slice(0, 50) : [];
+        const products: WorkspaceProduct[] = [];
+        for (let i = 0; i < rawProducts.length; i += 1) {
+          const item = rawProducts[i];
+          if (typeof item !== 'object' || item === null) continue;
+          const p = item as Record<string, unknown>;
+          const name =
+            typeof p.name === 'string' && p.name.trim()
+              ? p.name.trim().slice(0, 60)
+              : `Product ${i + 1}`;
+          const unitCost = Number(p.unitCost ?? 0);
+          const sellingPrice = Number(p.sellingPrice ?? 0);
+          const monthlyUnits = Number(p.monthlyUnits ?? 0);
+          const allocatedOverhead = Number(p.allocatedOverhead ?? 0);
+          if (
+            !Number.isFinite(unitCost) ||
+            unitCost < 0 ||
+            !Number.isFinite(sellingPrice) ||
+            sellingPrice < 0 ||
+            !Number.isFinite(monthlyUnits) ||
+            monthlyUnits < 0 ||
+            !Number.isFinite(allocatedOverhead) ||
+            allocatedOverhead < 0
+          ) {
+            return { ok: false, error: `Product "${name}" has invalid numeric values.` };
+          }
+          products.push({
+            id:
+              typeof p.id === 'string' && p.id.trim()
+                ? p.id.trim().slice(0, 48)
+                : `prod_${i + 1}`,
+            name,
+            unitCost,
+            sellingPrice,
+            monthlyUnits,
+            allocatedOverhead,
+          });
+        }
+        return { ok: true, items: products };
       };
+
+      const sanitizeScenariosList = (rawList: unknown): { ok: true; items: WorkspaceScenario[] } | { ok: false; error: string } => {
+        const rawScenarios = Array.isArray(rawList) ? rawList.slice(0, 20) : [];
+        const scenarios: WorkspaceScenario[] = [];
+        for (let i = 0; i < rawScenarios.length; i += 1) {
+          const item = rawScenarios[i];
+          if (typeof item !== 'object' || item === null) continue;
+          const s = item as Record<string, unknown>;
+          const name =
+            typeof s.name === 'string' && s.name.trim()
+              ? s.name.trim().slice(0, 60)
+              : `Scenario ${i + 1}`;
+          const priceChangePct = Number(s.priceChangePct ?? 0);
+          const costChangePct = Number(s.costChangePct ?? 0);
+          const volumeChangePct = Number(s.volumeChangePct ?? 0);
+          const overheadChangePct = Number(s.overheadChangePct ?? 0);
+          if (
+            !Number.isFinite(priceChangePct) ||
+            priceChangePct < -100 ||
+            priceChangePct > 1000 ||
+            !Number.isFinite(costChangePct) ||
+            costChangePct < -100 ||
+            costChangePct > 1000 ||
+            !Number.isFinite(volumeChangePct) ||
+            volumeChangePct < -100 ||
+            volumeChangePct > 1000 ||
+            !Number.isFinite(overheadChangePct) ||
+            overheadChangePct < -100 ||
+            overheadChangePct > 1000
+          ) {
+            return { ok: false, error: `Scenario "${name}" has out-of-range percentage values.` };
+          }
+          scenarios.push({
+            id:
+              typeof s.id === 'string' && s.id.trim()
+                ? s.id.trim().slice(0, 48)
+                : `scen_${i + 1}`,
+            name,
+            priceChangePct,
+            costChangePct,
+            volumeChangePct,
+            overheadChangePct,
+          });
+        }
+        return { ok: true, items: scenarios };
+      };
+
+      const sanitizePriceOptionsList = (
+        rawList: unknown
+      ): { ok: true; items: WorkspacePriceOption[] } | { ok: false; error: string } => {
+        if (!Array.isArray(rawList)) {
+          return { ok: true, items: createDefaultPriceOptions() };
+        }
+        const rawOptions = rawList.slice(0, 12);
+        const options: WorkspacePriceOption[] = [];
+        for (let i = 0; i < rawOptions.length; i += 1) {
+          const item = rawOptions[i];
+          if (typeof item !== 'object' || item === null) continue;
+          const o = item as Record<string, unknown>;
+          const label =
+            typeof o.label === 'string' && o.label.trim()
+              ? o.label.trim().slice(0, 50)
+              : `Option ${String.fromCharCode(65 + (i % 26))}`;
+          const sellingPrice = Number(o.sellingPrice ?? 0);
+          const unitCost = Number(o.unitCost ?? 0);
+          const expectedUnits = Number(o.expectedUnits ?? 0);
+          const fixedOverhead = Number(o.fixedOverhead ?? 0);
+          if (
+            !Number.isFinite(sellingPrice) ||
+            sellingPrice < 0 ||
+            !Number.isFinite(unitCost) ||
+            unitCost < 0 ||
+            !Number.isFinite(expectedUnits) ||
+            expectedUnits < 0 ||
+            !Number.isFinite(fixedOverhead) ||
+            fixedOverhead < 0
+          ) {
+            return { ok: false, error: `Price option "${label}" has invalid numeric values.` };
+          }
+          options.push({
+            id:
+              typeof o.id === 'string' && o.id.trim()
+                ? o.id.trim().slice(0, 48)
+                : `opt_${i + 1}`,
+            label,
+            sellingPrice,
+            unitCost,
+            expectedUnits,
+            fixedOverhead,
+          });
+        }
+        return { ok: true, items: options };
+      };
+
+      const sanitizeSavedCalculationsList = (
+        rawList: unknown
+      ): { ok: true; items: WorkspaceSavedCalculation[] } | { ok: false; error: string } => {
+        if (!Array.isArray(rawList)) {
+          return { ok: true, items: [] };
+        }
+        const out: WorkspaceSavedCalculation[] = [];
+        for (let i = 0; i < Math.min(rawList.length, 40); i += 1) {
+          const item = rawList[i];
+          if (typeof item !== 'object' || item === null) continue;
+          const c = item as Record<string, unknown>;
+          const toolId = c.toolId;
+          if (!isBusinessToolId(toolId) && !isFinancialToolId(toolId)) {
+            return { ok: false, error: 'Saved project calculation references an unsupported calculator.' };
+          }
+          const name =
+            typeof c.name === 'string' && c.name.trim()
+              ? c.name.trim().slice(0, 80)
+              : `Calculation ${i + 1}`;
+          const calcCurrency: SupportedCurrency = isSupportedCurrency(c.currency)
+            ? c.currency
+            : 'NGN';
+          const rawInputs =
+            typeof c.inputs === 'object' && c.inputs !== null && !Array.isArray(c.inputs)
+              ? (c.inputs as Record<string, unknown>)
+              : {};
+          const cleanInputs: Record<string, string> = {};
+          for (const [k, v] of Object.entries(rawInputs).slice(0, 20)) {
+            if (typeof k === 'string' && k.trim() && (typeof v === 'string' || typeof v === 'number')) {
+              cleanInputs[k.trim().slice(0, 40)] = String(v).slice(0, 60);
+            }
+          }
+          const evaluated = isBusinessToolId(toolId)
+            ? evaluateBusinessTool(toolId, cleanInputs, calcCurrency)
+            : evaluateFinancialTool(toolId, cleanInputs, calcCurrency);
+          if (!evaluated.ok) {
+            return { ok: false, error: `${name}: ${evaluated.error}` };
+          }
+          const primaryMetric = evaluated.metrics[0];
+          out.push({
+            id:
+              typeof c.id === 'string' && c.id.trim()
+                ? c.id.trim().slice(0, 48)
+                : `wscalc_${i + 1}`,
+            name,
+            toolId,
+            inputs: cleanInputs,
+            currency: calcCurrency,
+            primaryMetricLabel: primaryMetric?.label ?? 'Result',
+            primaryMetricValue: primaryMetric?.value ?? evaluated.summary.slice(0, 60),
+            summary: evaluated.summary,
+            note: typeof c.note === 'string' ? c.note.trim().slice(0, 200) : undefined,
+            createdAt:
+              typeof c.createdAt === 'string' && c.createdAt.trim()
+                ? c.createdAt.trim().slice(0, 40)
+                : nowIso,
+            updatedAt: nowIso,
+          });
+        }
+        return { ok: true, items: out };
+      };
+
+      const sanitizeProjectObj = (
+        projObj: Record<string, unknown>,
+        index: number
+      ): { ok: true; project: WorkspaceProject } | { ok: false; error: string } => {
+        const name =
+          typeof projObj.name === 'string' && projObj.name.trim()
+            ? projObj.name.trim().slice(0, 80)
+            : `Project ${index + 1}`;
+        const businessName =
+          typeof projObj.businessName === 'string' && projObj.businessName.trim()
+            ? projObj.businessName.trim().slice(0, 80)
+            : 'My Business Workspace';
+        const projectCurrency: SupportedCurrency = isSupportedCurrency(projObj.currency)
+          ? projObj.currency
+          : 'NGN';
+        const rawPeriod = projObj.reportingPeriod;
+        const reportingPeriod: ReportingPeriodId =
+          rawPeriod === 'monthly' ||
+          rawPeriod === 'quarterly' ||
+          rawPeriod === 'annual' ||
+          rawPeriod === 'custom'
+            ? rawPeriod
+            : 'monthly';
+        const periodMeta = getReportingPeriodMeta(
+          reportingPeriod,
+          typeof projObj.reportingPeriodLabel === 'string'
+            ? projObj.reportingPeriodLabel.slice(0, 60)
+            : undefined
+        );
+        const monthlyFixedOverhead = Number(projObj.monthlyFixedOverhead ?? 0);
+        const taxRatePct = Number(projObj.taxRatePct ?? 0);
+        if (
+          !Number.isFinite(monthlyFixedOverhead) ||
+          monthlyFixedOverhead < 0 ||
+          monthlyFixedOverhead > 1e12 ||
+          !Number.isFinite(taxRatePct) ||
+          taxRatePct < 0 ||
+          taxRatePct > 100
+        ) {
+          return {
+            ok: false,
+            error: `Overhead and tax rate in "${name}" must be valid non-negative numbers.`,
+          };
+        }
+
+        const prods = sanitizeProductsList(projObj.products);
+        if (!prods.ok) return { ok: false, error: prods.error };
+        const scens = sanitizeScenariosList(projObj.scenarios);
+        if (!scens.ok) return { ok: false, error: scens.error };
+        const opts = sanitizePriceOptionsList(projObj.priceOptions);
+        if (!opts.ok) return { ok: false, error: opts.error };
+        const calcs = sanitizeSavedCalculationsList(projObj.savedCalculations);
+        if (!calcs.ok) return { ok: false, error: calcs.error };
+
+        return {
+          ok: true,
+          project: {
+            id:
+              typeof projObj.id === 'string' && projObj.id.trim()
+                ? projObj.id.trim().slice(0, 48)
+                : `proj_${index + 1}`,
+            name,
+            businessName,
+            currency: projectCurrency,
+            reportingPeriod: periodMeta.id,
+            reportingPeriodLabel: periodMeta.label,
+            monthlyFixedOverhead,
+            taxRatePct,
+            products: prods.items,
+            scenarios: scens.items,
+            priceOptions: opts.items,
+            savedCalculations: calcs.items,
+            createdAt:
+              typeof projObj.createdAt === 'string' && projObj.createdAt.trim()
+                ? projObj.createdAt.trim().slice(0, 40)
+                : nowIso,
+            updatedAt: nowIso,
+          },
+        };
+      };
+
+      const rawProjects = Array.isArray(wsObj.projects) ? wsObj.projects.slice(0, 20) : null;
+      const sanitizedProjects: WorkspaceProject[] = [];
+      if (rawProjects && rawProjects.length > 0) {
+        for (let i = 0; i < rawProjects.length; i += 1) {
+          const item = rawProjects[i];
+          if (typeof item !== 'object' || item === null || Array.isArray(item)) continue;
+          const result = sanitizeProjectObj(item as Record<string, unknown>, i);
+          if (!result.ok) {
+            res.status(400).json({ error: result.error });
+            return;
+          }
+          sanitizedProjects.push(result.project);
+        }
+      }
+
+      if (sanitizedProjects.length === 0) {
+        const singleResult = sanitizeProjectObj(
+          {
+            id: typeof wsObj.activeProjectId === 'string' ? wsObj.activeProjectId : 'proj_default',
+            name:
+              typeof wsObj.businessName === 'string' && wsObj.businessName.trim()
+                ? wsObj.businessName
+                : 'Primary Business Project',
+            businessName: wsObj.businessName,
+            currency: wsObj.currency,
+            reportingPeriod: wsObj.reportingPeriod,
+            reportingPeriodLabel: wsObj.reportingPeriodLabel,
+            monthlyFixedOverhead: wsObj.monthlyFixedOverhead,
+            taxRatePct: wsObj.taxRatePct,
+            products: wsObj.products,
+            scenarios: wsObj.scenarios,
+            priceOptions: wsObj.priceOptions,
+            savedCalculations: wsObj.savedCalculations,
+          },
+          0
+        );
+        if (!singleResult.ok) {
+          res.status(400).json({ error: singleResult.error });
+          return;
+        }
+        sanitizedProjects.push(singleResult.project);
+      }
+
+      const activeProjectId =
+        typeof wsObj.activeProjectId === 'string' &&
+        sanitizedProjects.some((p) => p.id === wsObj.activeProjectId)
+          ? wsObj.activeProjectId
+          : sanitizedProjects[0].id;
+
+      const sanitizedWorkspace = syncWorkspaceWithProject(
+        {
+          businessName: sanitizedProjects[0].businessName,
+          currency: sanitizedProjects[0].currency,
+          monthlyFixedOverhead: sanitizedProjects[0].monthlyFixedOverhead,
+          taxRatePct: sanitizedProjects[0].taxRatePct,
+          products: sanitizedProjects[0].products,
+          scenarios: sanitizedProjects[0].scenarios,
+          projects: sanitizedProjects,
+          activeProjectId,
+          updatedAt: nowIso,
+        },
+        activeProjectId
+      );
 
       const saved = await dataStore.upsertBusinessWorkspace({
         userId: user.id,
@@ -1288,7 +1915,7 @@ export function createNumeraApp(deps: ServerDependencies = {}): {
       });
 
       res.json({
-        workspace: saved.workspace,
+        workspace: normalizeWorkspaceData(saved.workspace),
         persisted: true,
         effectivePlan,
       });
@@ -1301,11 +1928,18 @@ export function createNumeraApp(deps: ServerDependencies = {}): {
     const user = req.authUser!;
     try {
       const subscription = await resolveSubscriptionForUser(user);
-      const effectivePlan = resolveEffectivePlan(subscription);
+      const subState = resolveSubscriptionState(subscription);
+      const effectivePlan = subState.effectivePlan;
       if (effectivePlan !== 'business') {
         res.status(403).json({
-          error: 'Smart Workspace requires a Business subscription.',
+          error: getExpiredFeatureErrorMessage(
+            subState,
+            'Smart Workspace requires a Business subscription.'
+          ),
           upgradeRequired: true,
+          subscriptionExpired: subState.isExpired,
+          planIdentity: subState.planIdentity,
+          subscriptionState: subState.state,
           effectivePlan,
         });
         return;
@@ -1331,11 +1965,19 @@ export function createNumeraApp(deps: ServerDependencies = {}): {
 
     const user = req.authUser!;
     const body = typeof req.body === 'object' && req.body !== null ? req.body : {};
-    const { planId, currency, callbackUrl } = body as {
+    const { planId, currency, callbackUrl, billingInterval, interval } = body as {
       planId?: unknown;
       currency?: unknown;
       callbackUrl?: unknown;
+      billingInterval?: unknown;
+      interval?: unknown;
     };
+
+    const requestedInterval = billingInterval ?? interval;
+    if (requestedInterval !== undefined && requestedInterval !== 'monthly') {
+      res.status(400).json({ error: 'Paid subscriptions are billed monthly only.' });
+      return;
+    }
 
     if (!isPaidPlanId(planId)) {
       res.status(400).json({ error: 'Select a valid paid plan (pro or business).' });
@@ -1350,9 +1992,27 @@ export function createNumeraApp(deps: ServerDependencies = {}): {
     const expected = getExpectedPlanConfig(planId, chosenCurrency, config);
     if (!expected.planCode) {
       res.status(400).json({
-        error: `${chosenCurrency} Paystack subscription plan code for ${planId} is not configured yet. Switch to ${
+        error: `${chosenCurrency} subscriptions for ${planId} are not available on this Paystack account yet. Switch to ${
           chosenCurrency === 'USD' ? 'NGN' : 'USD'
-        } or configure the plan code in server environment variables.`,
+        } to subscribe.`,
+      });
+      return;
+    }
+
+    const planCheck = await verifyPaystackPlanWithApi({
+      secretKey: config.secretKey,
+      planCode: expected.planCode,
+      expectedPlanId: planId,
+      expectedCurrency: chosenCurrency,
+      expectedAmountMinor: expected.amountMinor,
+      fetchImpl,
+      useCache: fetchImpl === fetch,
+    });
+    if (planCheck.blocked) {
+      const otherCurrency: SupportedCurrency = chosenCurrency === 'USD' ? 'NGN' : 'USD';
+      res.status(400).json({
+        error: `${planCheck.reason ?? `${chosenCurrency} monthly checkout is unavailable for ${planId}.`} Switch to ${otherCurrency} or update your Paystack plan configuration.`,
+        planVerification: planCheck,
       });
       return;
     }
@@ -1411,12 +2071,19 @@ export function createNumeraApp(deps: ServerDependencies = {}): {
       };
 
       if (!upstream.ok || !result.status || !result.data?.authorization_url) {
+        const msg = result.message || 'Paystack initialization failed.';
+        const currencyUnsupported =
+          /currency|not supported|unsupported|merchant/i.test(msg);
         await dataStore.updateTransactionByReference(reference, {
           status: 'failed',
-          failureReason: result.message || 'Paystack initialization failed.',
+          failureReason: msg,
         });
-        res.status(502).json({
-          error: result.message || 'Unable to initialize Paystack transaction.',
+        res.status(currencyUnsupported ? 400 : 502).json({
+          error: currencyUnsupported
+            ? `${chosenCurrency} payments are not enabled on this Paystack account yet. Switch to ${
+                chosenCurrency === 'USD' ? 'NGN' : 'USD'
+              } to continue.`
+            : result.message || 'Unable to initialize Paystack transaction.',
         });
         return;
       }
@@ -1460,9 +2127,8 @@ export function createNumeraApp(deps: ServerDependencies = {}): {
       const existingTx = await dataStore.getTransactionByReference(cleanRef);
       if (existingTx) {
         if (
-          existingTx.userId &&
-          existingTx.userId !== user.id &&
-          existingTx.email !== user.email
+          (existingTx.userId && existingTx.userId !== user.id) ||
+          (existingTx.email && existingTx.email !== user.email)
         ) {
           res.status(403).json({ error: 'This payment reference belongs to another account.' });
           return;
@@ -1503,6 +2169,23 @@ export function createNumeraApp(deps: ServerDependencies = {}): {
         return;
       }
 
+      const verifiedRef =
+        typeof result.data.reference === 'string' ? result.data.reference.trim() : '';
+      if (verifiedRef && verifiedRef !== cleanRef) {
+        if (existingTx) {
+          await dataStore.updateTransactionByReference(cleanRef, {
+            status: 'mismatch',
+            failureReason: 'Reference mismatch returned by Paystack.',
+            verifiedAt: new Date().toISOString(),
+          });
+        }
+        res.status(400).json({
+          verified: false,
+          error: 'Verified transaction reference mismatch.',
+        });
+        return;
+      }
+
       const outcome = verifyPaystackTransactionData(
         result.data,
         config,
@@ -1516,7 +2199,12 @@ export function createNumeraApp(deps: ServerDependencies = {}): {
       );
 
       if (!outcome.ok) {
-        const failureStatus = outcome.reason === 'mismatch' ? 'mismatch' : 'failed';
+        const failureStatus =
+          outcome.reason === 'mismatch'
+            ? 'mismatch'
+            : outcome.reason === 'abandoned'
+              ? 'abandoned'
+              : 'failed';
         if (existingTx) {
           await dataStore.updateTransactionByReference(cleanRef, {
             paidAmountMinor: outcome.paidAmountMinor,
@@ -1527,6 +2215,8 @@ export function createNumeraApp(deps: ServerDependencies = {}): {
         }
         res.status(outcome.reason === 'mismatch' ? 400 : 402).json({
           verified: false,
+          status: failureStatus,
+          cancelled: outcome.reason === 'abandoned',
           error: outcome.message,
         });
         return;
@@ -1622,30 +2312,43 @@ export function createNumeraApp(deps: ServerDependencies = {}): {
         });
       }
 
+      const existingSubscription =
+        (await dataStore.getSubscriptionByUserId(user.id)) ??
+        (await dataStore.getSubscriptionByEmail(user.email));
+
       const subscriptionRecord: PaystackSubscriptionRecord = {
         email: user.email,
         userId: user.id,
         planId: outcome.planId,
         currency: outcome.currency,
         status: 'active',
+        billingInterval: 'monthly',
+        paymentProvider: 'paystack',
         subscriptionCode,
         customerCode: outcome.customerCode,
         planCode: outcome.planCode,
         lastReference: cleanRef,
+        lastPaymentDate: paidAtIso,
         currentPeriodStart: paidAtIso,
         currentPeriodEnd: periodEndIso,
         nextPaymentDate: periodEndIso,
         cancelledAt: null,
+        createdAt: existingSubscription?.createdAt ?? paidAtIso,
         updatedAt: nowIso,
       };
 
       const savedSubscription = await dataStore.upsertSubscription(subscriptionRecord);
+      const subState = resolveSubscriptionState(savedSubscription);
       await dataStore.resetMonthlyUsage(user.id, getUsagePeriodKey(savedSubscription));
 
       res.json({
         verified: true,
         planId: outcome.planId,
         currency: outcome.currency,
+        effectivePlan: subState.effectivePlan,
+        planIdentity: subState.planIdentity,
+        subscriptionState: subState.state,
+        isSubscriptionExpired: subState.isExpired,
         subscription: savedSubscription,
         transaction: updatedTx,
       });
@@ -1660,8 +2363,15 @@ export function createNumeraApp(deps: ServerDependencies = {}): {
     const user = req.authUser!;
     try {
       const subscription = await resolveSubscriptionForUser(user);
-      const effectivePlan = resolveEffectivePlan(subscription);
-      res.json({ subscription, effectivePlan });
+      const subState = resolveSubscriptionState(subscription);
+      res.json({
+        subscription,
+        effectivePlan: subState.effectivePlan,
+        planIdentity: subState.planIdentity,
+        subscriptionState: subState.state,
+        isSubscriptionExpired: subState.isExpired,
+        expiredAt: subState.expiredAt,
+      });
     } catch {
       res.status(500).json({ error: 'Unable to load subscription status.' });
     }
@@ -1765,17 +2475,25 @@ export function createNumeraApp(deps: ServerDependencies = {}): {
       }
 
       const nowIso = new Date().toISOString();
+      const endMs = record.currentPeriodEnd ? Date.parse(record.currentPeriodEnd) : NaN;
+      const alreadyExpired = Number.isNaN(endMs) || Date.now() >= endMs;
       const updated = await dataStore.upsertSubscription({
         ...record,
-        status: 'non-renewing',
+        status: alreadyExpired ? 'cancelled' : 'non-renewing',
+        nextPaymentDate: null,
         cancelledAt: nowIso,
         updatedAt: nowIso,
       });
 
+      const updatedState = resolveSubscriptionState(updated);
       res.json({
         cancelled: true,
         subscription: updated,
-        effectivePlan: resolveEffectivePlan(updated),
+        effectivePlan: updatedState.effectivePlan,
+        planIdentity: updatedState.planIdentity,
+        subscriptionState: updatedState.state,
+        isSubscriptionExpired: updatedState.isExpired,
+        expiredAt: updatedState.expiredAt,
       });
     } catch {
       res.status(502).json({ error: 'Unable to cancel subscription right now.' });

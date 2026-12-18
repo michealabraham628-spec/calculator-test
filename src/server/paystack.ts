@@ -15,6 +15,9 @@ export type SubscriptionStatus =
   | 'cancelled'
   | 'expired';
 
+export type BillingInterval = 'monthly';
+export type PaymentProvider = 'paystack' | null;
+
 export interface PaystackServerConfig {
   secretKey: string;
   publicKey: string;
@@ -35,16 +38,75 @@ export interface PaystackSubscriptionRecord {
   planId: PlanId;
   currency: SupportedCurrency;
   status: SubscriptionStatus;
+  billingInterval?: BillingInterval;
+  paymentProvider?: PaymentProvider;
   subscriptionCode: string | null;
   customerCode: string | null;
   planCode: string | null;
   lastReference: string | null;
+  lastPaymentDate?: string | null;
   currentPeriodStart: string | null;
   currentPeriodEnd: string | null;
   nextPaymentDate: string | null;
   cancelledAt: string | null;
+  createdAt?: string;
   updatedAt: string;
 }
+
+export function createDefaultFreeSubscriptionRecord(params: {
+  email: string;
+  userId: string | null;
+  currency: SupportedCurrency;
+  nowIso?: string;
+}): PaystackSubscriptionRecord {
+  const nowIso = params.nowIso ?? new Date().toISOString();
+  return {
+    email: params.email.trim().toLowerCase(),
+    userId: params.userId,
+    planId: 'free',
+    currency: params.currency,
+    status: 'active',
+    billingInterval: 'monthly',
+    paymentProvider: null,
+    subscriptionCode: null,
+    customerCode: null,
+    planCode: null,
+    lastReference: null,
+    lastPaymentDate: null,
+    currentPeriodStart: nowIso,
+    currentPeriodEnd: null,
+    nextPaymentDate: null,
+    cancelledAt: null,
+    createdAt: nowIso,
+    updatedAt: nowIso,
+  };
+}
+
+export interface PaystackPlanVerificationItem {
+  configured: boolean;
+  providerVerified: boolean;
+  blocked: boolean;
+  status: 'verified' | 'unconfigured' | 'mismatch' | 'inactive' | 'rejected' | 'unverified';
+  currency: string | null;
+  interval: string | null;
+  amountMinor: number | null;
+  planName: string | null;
+  reason: string | null;
+}
+
+export interface PaystackCurrencySupportSummary {
+  configured: boolean;
+  providerVerified: boolean;
+  checkoutReady: boolean;
+  summary: string;
+  pro: PaystackPlanVerificationItem;
+  business: PaystackPlanVerificationItem;
+}
+
+export type PaystackCurrencyVerification = Record<
+  SupportedCurrency,
+  PaystackCurrencySupportSummary
+>;
 
 export interface PaystackPublicConfig {
   configured: boolean;
@@ -55,14 +117,15 @@ export interface PaystackPublicConfig {
     NGN: { pro: boolean; business: boolean };
     USD: { pro: boolean; business: boolean };
   };
+  currencyVerification: PaystackCurrencyVerification;
   plans: {
     free: {
-      limit: number;
+      limit: null;
       NGN: { amountMinor: number; formatted: string; hasPlanCode: boolean };
       USD: { amountMinor: number; formatted: string; hasPlanCode: boolean };
     };
     pro: {
-      limit: number;
+      limit: null;
       NGN: { amountMinor: number; formatted: string; hasPlanCode: boolean };
       USD: { amountMinor: number; formatted: string; hasPlanCode: boolean };
     };
@@ -206,8 +269,406 @@ export function validateEnvironmentStartup(
   };
 }
 
-export function getPublicPaystackConfig(
+function buildPlanVerificationPlaceholder(params: {
+  hasKey: boolean;
+  hasPlanCode: boolean;
+  currency: SupportedCurrency;
+}): PaystackPlanVerificationItem {
+  if (!params.hasKey) {
+    return {
+      configured: false,
+      providerVerified: false,
+      blocked: true,
+      status: 'unconfigured',
+      currency: null,
+      interval: null,
+      amountMinor: null,
+      planName: null,
+      reason: 'Paystack API keys are not configured on the server.',
+    };
+  }
+  if (!params.hasPlanCode) {
+    return {
+      configured: false,
+      providerVerified: false,
+      blocked: true,
+      status: 'unconfigured',
+      currency: null,
+      interval: null,
+      amountMinor: null,
+      planName: null,
+      reason: `${params.currency} monthly plan code is not configured on the server.`,
+    };
+  }
+  return {
+    configured: true,
+    providerVerified: false,
+    blocked: false,
+    status: 'unverified',
+    currency: null,
+    interval: null,
+    amountMinor: null,
+    planName: null,
+    reason: `${params.currency} plan has not been verified with Paystack yet.`,
+  };
+}
+
+function summarizeCurrencySupport(
+  currency: SupportedCurrency,
+  pro: PaystackPlanVerificationItem,
+  business: PaystackPlanVerificationItem
+): PaystackCurrencySupportSummary {
+  const configured = pro.configured && business.configured;
+  const providerVerified = pro.providerVerified && business.providerVerified;
+  const anyBlocked = pro.blocked && business.blocked;
+  const checkoutReady = (pro.configured && !pro.blocked) || (business.configured && !business.blocked);
+
+  let summary: string;
+  if (providerVerified) {
+    summary = `Verified with Paystack · Monthly billing in ${currency} (${currency === 'NGN' ? '₦' : '$'}).`;
+  } else if (!pro.configured && !business.configured) {
+    summary = pro.reason || `${currency} recurring payments are not configured on this Paystack account yet.`;
+  } else if (anyBlocked) {
+    summary = pro.reason || business.reason || `${currency} checkout is unavailable on this Paystack account.`;
+  } else if (pro.providerVerified || business.providerVerified) {
+    summary = `Partially verified with Paystack for ${currency}. Check individual plan availability before subscribing.`;
+  } else {
+    summary = `${currency} checkout is awaiting live verification with Paystack.`;
+  }
+
+  return {
+    configured,
+    providerVerified,
+    checkoutReady,
+    summary,
+    pro,
+    business,
+  };
+}
+
+export function buildDefaultCurrencyVerification(
   config: PaystackServerConfig
+): PaystackCurrencyVerification {
+  const hasKey = Boolean(config.secretKey);
+  const ngnPro = buildPlanVerificationPlaceholder({
+    hasKey,
+    hasPlanCode: Boolean(config.planCodes.pro.NGN),
+    currency: 'NGN',
+  });
+  const ngnBiz = buildPlanVerificationPlaceholder({
+    hasKey,
+    hasPlanCode: Boolean(config.planCodes.business.NGN),
+    currency: 'NGN',
+  });
+  const usdPro = buildPlanVerificationPlaceholder({
+    hasKey,
+    hasPlanCode: Boolean(config.planCodes.pro.USD),
+    currency: 'USD',
+  });
+  const usdBiz = buildPlanVerificationPlaceholder({
+    hasKey,
+    hasPlanCode: Boolean(config.planCodes.business.USD),
+    currency: 'USD',
+  });
+
+  return {
+    NGN: summarizeCurrencySupport('NGN', ngnPro, ngnBiz),
+    USD: summarizeCurrencySupport('USD', usdPro, usdBiz),
+  };
+}
+
+const PLAN_VERIFY_CACHE_TTL_MS = 60_000;
+const planVerifyCache = new Map<
+  string,
+  { expiresAt: number; item: PaystackPlanVerificationItem }
+>();
+
+export function clearPaystackVerificationCache(): void {
+  planVerifyCache.clear();
+}
+
+export async function verifyPaystackPlanWithApi(params: {
+  secretKey: string;
+  planCode: string;
+  expectedPlanId: PaidPlanId;
+  expectedCurrency: SupportedCurrency;
+  expectedAmountMinor: number;
+  fetchImpl?: typeof fetch;
+  useCache?: boolean;
+}): Promise<PaystackPlanVerificationItem> {
+  const {
+    secretKey,
+    planCode,
+    expectedPlanId,
+    expectedCurrency,
+    expectedAmountMinor,
+    fetchImpl = fetch,
+    useCache = fetchImpl === fetch,
+  } = params;
+
+  const cleanKey = secretKey.trim();
+  const cleanCode = planCode.trim();
+  if (!cleanKey || !cleanCode) {
+    return buildPlanVerificationPlaceholder({
+      hasKey: Boolean(cleanKey),
+      hasPlanCode: Boolean(cleanCode),
+      currency: expectedCurrency,
+    });
+  }
+
+  const keyFingerprint = crypto
+    .createHash('sha256')
+    .update(cleanKey)
+    .digest('hex')
+    .slice(0, 12);
+  const cacheKey = `${keyFingerprint}:${expectedPlanId}:${expectedCurrency}:${expectedAmountMinor}:${cleanCode}`;
+  if (useCache) {
+    const cached = planVerifyCache.get(cacheKey);
+    if (cached && cached.expiresAt > Date.now()) {
+      return cached.item;
+    }
+  }
+
+  let item: PaystackPlanVerificationItem;
+  try {
+    const res = await fetchImpl(
+      `https://api.paystack.co/plan/${encodeURIComponent(cleanCode)}`,
+      {
+        method: 'GET',
+        headers: {
+          Authorization: `Bearer ${cleanKey}`,
+        },
+      }
+    );
+
+    const rawText = await res.text().catch(() => '');
+    type PaystackPlanApiResponse = {
+      status?: boolean;
+      message?: string;
+      data?: {
+        plan_code?: string;
+        name?: string;
+        amount?: number;
+        currency?: string;
+        interval?: string;
+        is_deleted?: boolean;
+        is_archived?: boolean;
+      };
+    };
+    const parsed: PaystackPlanApiResponse | null = (() => {
+      if (!rawText) return null;
+      try {
+        const value = JSON.parse(rawText);
+        return typeof value === 'object' && value !== null
+          ? (value as PaystackPlanApiResponse)
+          : null;
+      } catch {
+        return null;
+      }
+    })();
+
+    if (res.ok && parsed?.status === true && parsed.data) {
+      const actualCurrency =
+        typeof parsed.data.currency === 'string'
+          ? parsed.data.currency.trim().toUpperCase()
+          : null;
+      const actualInterval =
+        typeof parsed.data.interval === 'string'
+          ? parsed.data.interval.trim().toLowerCase()
+          : null;
+      const actualAmount =
+        typeof parsed.data.amount === 'number' && Number.isFinite(parsed.data.amount)
+          ? parsed.data.amount
+          : null;
+      const planName =
+        typeof parsed.data.name === 'string' ? parsed.data.name.trim() : null;
+      const isInactive =
+        Boolean(parsed.data.is_deleted) || Boolean(parsed.data.is_archived);
+
+      if (isInactive) {
+        item = {
+          configured: true,
+          providerVerified: false,
+          blocked: true,
+          status: 'inactive',
+          currency: actualCurrency,
+          interval: actualInterval,
+          amountMinor: actualAmount,
+          planName,
+          reason: `Paystack ${expectedPlanId} (${expectedCurrency}) plan is archived or deleted.`,
+        };
+      } else if (actualCurrency !== expectedCurrency) {
+        item = {
+          configured: true,
+          providerVerified: false,
+          blocked: true,
+          status: 'mismatch',
+          currency: actualCurrency,
+          interval: actualInterval,
+          amountMinor: actualAmount,
+          planName,
+          reason: `Paystack plan currency mismatch: expected ${expectedCurrency}, got ${actualCurrency ?? 'unknown'}.`,
+        };
+      } else if (actualInterval !== 'monthly') {
+        item = {
+          configured: true,
+          providerVerified: false,
+          blocked: true,
+          status: 'mismatch',
+          currency: actualCurrency,
+          interval: actualInterval,
+          amountMinor: actualAmount,
+          planName,
+          reason: `Paystack plan must be billed monthly only (got ${actualInterval ?? 'unknown'}).`,
+        };
+      } else if (actualAmount !== null && actualAmount !== expectedAmountMinor) {
+        item = {
+          configured: true,
+          providerVerified: false,
+          blocked: true,
+          status: 'mismatch',
+          currency: actualCurrency,
+          interval: actualInterval,
+          amountMinor: actualAmount,
+          planName,
+          reason: `Paystack plan amount mismatch for ${expectedPlanId} (${expectedCurrency}): expected ${formatMinorAmount(expectedAmountMinor, expectedCurrency)}, got ${formatMinorAmount(actualAmount, expectedCurrency)}.`,
+        };
+      } else {
+        item = {
+          configured: true,
+          providerVerified: true,
+          blocked: false,
+          status: 'verified',
+          currency: actualCurrency,
+          interval: actualInterval,
+          amountMinor: actualAmount,
+          planName,
+          reason: null,
+        };
+      }
+    } else if (parsed?.status === false) {
+      const msg =
+        typeof parsed.message === 'string' && parsed.message.trim()
+          ? parsed.message.trim()
+          : `Paystack rejected the ${expectedCurrency} plan.`;
+      item = {
+        configured: true,
+        providerVerified: false,
+        blocked: true,
+        status: 'rejected',
+        currency: null,
+        interval: null,
+        amountMinor: null,
+        planName: null,
+        reason: msg,
+      };
+    } else if (res.status === 401 || res.status === 403) {
+      item = {
+        configured: true,
+        providerVerified: false,
+        blocked: true,
+        status: 'rejected',
+        currency: null,
+        interval: null,
+        amountMinor: null,
+        planName: null,
+        reason: 'Paystack API key could not be verified with the merchant account.',
+      };
+    } else {
+      // Upstream transient error or unmocked /plan endpoint in test harness
+      item = {
+        configured: true,
+        providerVerified: false,
+        blocked: false,
+        status: 'unverified',
+        currency: null,
+        interval: null,
+        amountMinor: null,
+        planName: null,
+        reason: `${expectedCurrency} plan could not be verified with Paystack right now.`,
+      };
+    }
+  } catch {
+    item = {
+      configured: true,
+      providerVerified: false,
+      blocked: false,
+      status: 'unverified',
+      currency: null,
+      interval: null,
+      amountMinor: null,
+      planName: null,
+      reason: `Unable to reach Paystack to verify the ${expectedCurrency} plan.`,
+    };
+  }
+
+  if (useCache) {
+    planVerifyCache.set(cacheKey, {
+      expiresAt: Date.now() + PLAN_VERIFY_CACHE_TTL_MS,
+      item,
+    });
+  }
+  return item;
+}
+
+export async function verifyPaystackCurrencySupport(
+  config: PaystackServerConfig,
+  fetchImpl: typeof fetch = fetch,
+  options: { useCache?: boolean } = {}
+): Promise<PaystackCurrencyVerification> {
+  if (!config.secretKey) {
+    return buildDefaultCurrencyVerification(config);
+  }
+
+  const useCache = options.useCache ?? fetchImpl === fetch;
+  const [ngnPro, ngnBiz, usdPro, usdBiz] = await Promise.all([
+    verifyPaystackPlanWithApi({
+      secretKey: config.secretKey,
+      planCode: config.planCodes.pro.NGN,
+      expectedPlanId: 'pro',
+      expectedCurrency: 'NGN',
+      expectedAmountMinor: config.amountsMinor.pro.NGN,
+      fetchImpl,
+      useCache,
+    }),
+    verifyPaystackPlanWithApi({
+      secretKey: config.secretKey,
+      planCode: config.planCodes.business.NGN,
+      expectedPlanId: 'business',
+      expectedCurrency: 'NGN',
+      expectedAmountMinor: config.amountsMinor.business.NGN,
+      fetchImpl,
+      useCache,
+    }),
+    verifyPaystackPlanWithApi({
+      secretKey: config.secretKey,
+      planCode: config.planCodes.pro.USD,
+      expectedPlanId: 'pro',
+      expectedCurrency: 'USD',
+      expectedAmountMinor: config.amountsMinor.pro.USD,
+      fetchImpl,
+      useCache,
+    }),
+    verifyPaystackPlanWithApi({
+      secretKey: config.secretKey,
+      planCode: config.planCodes.business.USD,
+      expectedPlanId: 'business',
+      expectedCurrency: 'USD',
+      expectedAmountMinor: config.amountsMinor.business.USD,
+      fetchImpl,
+      useCache,
+    }),
+  ]);
+
+  return {
+    NGN: summarizeCurrencySupport('NGN', ngnPro, ngnBiz),
+    USD: summarizeCurrencySupport('USD', usdPro, usdBiz),
+  };
+}
+
+export function getPublicPaystackConfig(
+  config: PaystackServerConfig,
+  currencyVerification?: PaystackCurrencyVerification
 ): PaystackPublicConfig {
   const configured = Boolean(config.secretKey);
   let mode: 'live' | 'test' | 'unconfigured' = 'unconfigured';
@@ -230,14 +691,16 @@ export function getPublicPaystackConfig(
         business: Boolean(config.planCodes.business.USD),
       },
     },
+    currencyVerification:
+      currencyVerification ?? buildDefaultCurrencyVerification(config),
     plans: {
       free: {
-        limit: 5,
+        limit: null,
         NGN: { amountMinor: 0, formatted: '₦0', hasPlanCode: true },
         USD: { amountMinor: 0, formatted: '$0', hasPlanCode: true },
       },
       pro: {
-        limit: 100,
+        limit: null,
         NGN: {
           amountMinor: config.amountsMinor.pro.NGN,
           formatted: formatMinorAmount(config.amountsMinor.pro.NGN, 'NGN'),
@@ -444,7 +907,12 @@ export type VerifiedTransactionOutcome =
     }
   | {
       ok: false;
-      reason: 'unsuccessful' | 'mismatch' | 'unknown_plan' | 'invalid_customer';
+      reason:
+        | 'abandoned'
+        | 'unsuccessful'
+        | 'mismatch'
+        | 'unknown_plan'
+        | 'invalid_customer';
       message: string;
       paidAmountMinor: number | null;
       currency: string | null;
@@ -456,12 +924,23 @@ export function verifyPaystackTransactionData(
   config: PaystackServerConfig,
   pendingHint?: { planId: PaidPlanId; currency: SupportedCurrency; expectedAmountMinor: number }
 ): VerifiedTransactionOutcome {
-  const txStatus = typeof data.status === 'string' ? data.status : '';
+  const txStatus =
+    typeof data.status === 'string' ? data.status.trim().toLowerCase() : '';
   const paidAmountMinor = typeof data.amount === 'number' ? data.amount : null;
   const rawCurrency =
     typeof data.currency === 'string' ? data.currency.trim().toUpperCase() : null;
 
   if (txStatus !== 'success') {
+    if (txStatus === 'abandoned') {
+      return {
+        ok: false,
+        reason: 'abandoned',
+        message: 'Payment was cancelled before completion.',
+        paidAmountMinor,
+        currency: rawCurrency,
+        planId: pendingHint?.planId ?? null,
+      };
+    }
     return {
       ok: false,
       reason: 'unsuccessful',
@@ -490,6 +969,21 @@ export function verifyPaystackTransactionData(
 
   const planCode = extractPaystackPlanCode(data);
   const codeMatch = matchPlanCode(planCode, config);
+
+  if (
+    pendingHint &&
+    codeMatch &&
+    (codeMatch.planId !== pendingHint.planId || codeMatch.currency !== pendingHint.currency)
+  ) {
+    return {
+      ok: false,
+      reason: 'mismatch',
+      message: `Plan mismatch: expected ${pendingHint.planId} (${pendingHint.currency}), received ${codeMatch.planId} (${codeMatch.currency}).`,
+      paidAmountMinor,
+      currency: rawCurrency,
+      planId: pendingHint.planId,
+    };
+  }
 
   const metadata =
     typeof data.metadata === 'object' && data.metadata !== null
@@ -630,6 +1124,23 @@ export function addOneMonthIso(fromIso?: string | null): string {
   return next.toISOString();
 }
 
+export type SubscriptionState =
+  | 'free'
+  | 'pro_active'
+  | 'pro_expired'
+  | 'business_active'
+  | 'business_expired';
+
+export interface ResolvedSubscriptionState {
+  planIdentity: PlanId;
+  effectivePlan: PlanId;
+  status: SubscriptionStatus | 'free';
+  state: SubscriptionState;
+  isExpired: boolean;
+  hasPaidAccess: boolean;
+  expiredAt: string | null;
+}
+
 export function isSubscriptionExpired(
   record: PaystackSubscriptionRecord | null,
   now: Date = new Date()
@@ -656,13 +1167,70 @@ export function isSubscriptionExpired(
   return now.getTime() > expiryMs;
 }
 
+export function resolveSubscriptionState(
+  record: PaystackSubscriptionRecord | null,
+  now: Date = new Date()
+): ResolvedSubscriptionState {
+  if (!record || record.planId === 'free') {
+    return {
+      planIdentity: 'free',
+      effectivePlan: 'free',
+      status: record?.status ?? 'free',
+      state: 'free',
+      isExpired: false,
+      hasPaidAccess: false,
+      expiredAt: null,
+    };
+  }
+
+  const expired = isSubscriptionExpired(record, now);
+  const planIdentity: PaidPlanId = record.planId;
+  const expiredAt = expired
+    ? record.currentPeriodEnd || record.nextPaymentDate || record.cancelledAt || null
+    : null;
+
+  if (expired) {
+    return {
+      planIdentity,
+      effectivePlan: 'free',
+      status: record.status === 'cancelled' ? 'cancelled' : 'expired',
+      state: planIdentity === 'business' ? 'business_expired' : 'pro_expired',
+      isExpired: true,
+      hasPaidAccess: false,
+      expiredAt,
+    };
+  }
+
+  return {
+    planIdentity,
+    effectivePlan: planIdentity,
+    status: record.status,
+    state: planIdentity === 'business' ? 'business_active' : 'pro_active',
+    isExpired: false,
+    hasPaidAccess: true,
+    expiredAt: null,
+  };
+}
+
 export function resolveEffectivePlan(
   record: PaystackSubscriptionRecord | null,
   now: Date = new Date()
 ): PlanId {
-  if (!record || record.planId === 'free') return 'free';
-  if (isSubscriptionExpired(record, now)) return 'free';
-  return record.planId;
+  return resolveSubscriptionState(record, now).effectivePlan;
+}
+
+export function getExpiredFeatureErrorMessage(
+  resolved: ResolvedSubscriptionState,
+  defaultMessage: string
+): string {
+  if (!resolved.isExpired) return defaultMessage;
+  if (resolved.planIdentity === 'business') {
+    return 'Your Business subscription has expired. Renew your subscription to regain access to Business tools and reports.';
+  }
+  if (resolved.planIdentity === 'pro') {
+    return 'Your Pro subscription has expired. Renew your subscription to regain access to Pro features.';
+  }
+  return defaultMessage;
 }
 
 export function isAdEligibleForPlan(effectivePlan: PlanId): boolean {
@@ -805,20 +1373,25 @@ export function processPaystackWebhookEvent(
     }
 
     const paidAt = typeof data.paid_at === 'string' ? data.paid_at : nowIso;
+    const periodEnd = nextPaymentDate || addOneMonthIso(paidAt);
     const record: PaystackSubscriptionRecord = {
       email,
       userId: existingByEmail?.userId ?? null,
       planId: resolvedPlanId,
       currency: resolvedCurrency,
       status: 'active',
+      billingInterval: 'monthly',
+      paymentProvider: 'paystack',
       subscriptionCode,
       customerCode,
       planCode: planCode || config.planCodes[resolvedPlanId][resolvedCurrency] || null,
       lastReference: reference ?? existingByEmail?.lastReference ?? null,
+      lastPaymentDate: paidAt,
       currentPeriodStart: paidAt,
-      currentPeriodEnd: nextPaymentDate || addOneMonthIso(paidAt),
-      nextPaymentDate: nextPaymentDate || addOneMonthIso(paidAt),
+      currentPeriodEnd: periodEnd,
+      nextPaymentDate: periodEnd,
       cancelledAt: null,
+      createdAt: existingByEmail?.createdAt ?? paidAt,
       updatedAt: nowIso,
     };
 
@@ -843,21 +1416,26 @@ export function processPaystackWebhookEvent(
   }
 
   if (eventName === 'subscription.create') {
+    const startIso = existingByEmail?.currentPeriodStart ?? nowIso;
+    const periodEnd = existingByEmail?.currentPeriodEnd ?? nextPaymentDate ?? addOneMonthIso(startIso);
     const record: PaystackSubscriptionRecord = {
       email,
       userId: existingByEmail?.userId ?? null,
       planId: resolvedPlanId,
       currency: resolvedCurrency,
       status: 'active',
+      billingInterval: 'monthly',
+      paymentProvider: 'paystack',
       subscriptionCode,
       customerCode,
       planCode: planCode || config.planCodes[resolvedPlanId][resolvedCurrency] || null,
       lastReference: reference ?? existingByEmail?.lastReference ?? null,
-      currentPeriodStart: existingByEmail?.currentPeriodStart ?? nowIso,
-      currentPeriodEnd:
-        existingByEmail?.currentPeriodEnd ?? nextPaymentDate ?? addOneMonthIso(nowIso),
-      nextPaymentDate,
+      lastPaymentDate: existingByEmail?.lastPaymentDate ?? startIso,
+      currentPeriodStart: startIso,
+      currentPeriodEnd: periodEnd,
+      nextPaymentDate: nextPaymentDate ?? periodEnd,
       cancelledAt: null,
+      createdAt: existingByEmail?.createdAt ?? startIso,
       updatedAt: nowIso,
     };
     return { action: 'upsert_subscription', record };
@@ -870,15 +1448,19 @@ export function processPaystackWebhookEvent(
       planId: resolvedPlanId,
       currency: resolvedCurrency,
       status: 'non-renewing',
+      billingInterval: 'monthly',
+      paymentProvider: existingByEmail?.paymentProvider ?? 'paystack',
       subscriptionCode,
       customerCode,
       planCode: planCode || existingByEmail?.planCode || null,
       lastReference: reference ?? existingByEmail?.lastReference ?? null,
+      lastPaymentDate: existingByEmail?.lastPaymentDate ?? existingByEmail?.currentPeriodStart ?? null,
       currentPeriodStart: existingByEmail?.currentPeriodStart ?? nowIso,
       currentPeriodEnd:
         existingByEmail?.currentPeriodEnd ?? nextPaymentDate ?? addOneMonthIso(nowIso),
-      nextPaymentDate,
+      nextPaymentDate: null,
       cancelledAt: nowIso,
+      createdAt: existingByEmail?.createdAt ?? nowIso,
       updatedAt: nowIso,
     };
     return { action: 'upsert_subscription', record };
@@ -891,14 +1473,18 @@ export function processPaystackWebhookEvent(
       planId: resolvedPlanId,
       currency: resolvedCurrency,
       status: 'attention',
+      billingInterval: 'monthly',
+      paymentProvider: existingByEmail?.paymentProvider ?? 'paystack',
       subscriptionCode,
       customerCode,
       planCode: planCode || existingByEmail?.planCode || null,
       lastReference: reference ?? existingByEmail?.lastReference ?? null,
+      lastPaymentDate: existingByEmail?.lastPaymentDate ?? existingByEmail?.currentPeriodStart ?? null,
       currentPeriodStart: existingByEmail?.currentPeriodStart ?? null,
       currentPeriodEnd: existingByEmail?.currentPeriodEnd ?? null,
       nextPaymentDate,
       cancelledAt: existingByEmail?.cancelledAt ?? null,
+      createdAt: existingByEmail?.createdAt ?? nowIso,
       updatedAt: nowIso,
     };
     return {
@@ -920,6 +1506,31 @@ export function processPaystackWebhookEvent(
     };
   }
 
+  if (eventName === 'charge.failed') {
+    const gatewayResponse =
+      typeof data.gateway_response === 'string' && data.gateway_response.trim()
+        ? data.gateway_response.trim()
+        : 'Charge failed on Paystack.';
+    return {
+      action: 'ignored',
+      record: null,
+      reason: gatewayResponse,
+      transactionUpdate: reference
+        ? {
+            reference,
+            email,
+            planId: resolvedPlanId,
+            currency: resolvedCurrency,
+            expectedAmountMinor,
+            paidAmountMinor,
+            status: 'failed',
+            failureReason: gatewayResponse,
+            paidAt: null,
+          }
+        : undefined,
+    };
+  }
+
   if (eventName === 'subscription.disable') {
     const record: PaystackSubscriptionRecord = {
       email,
@@ -927,14 +1538,18 @@ export function processPaystackWebhookEvent(
       planId: resolvedPlanId,
       currency: resolvedCurrency,
       status: 'cancelled',
+      billingInterval: 'monthly',
+      paymentProvider: existingByEmail?.paymentProvider ?? 'paystack',
       subscriptionCode,
       customerCode,
       planCode: planCode || existingByEmail?.planCode || null,
       lastReference: reference ?? existingByEmail?.lastReference ?? null,
+      lastPaymentDate: existingByEmail?.lastPaymentDate ?? existingByEmail?.currentPeriodStart ?? null,
       currentPeriodStart: existingByEmail?.currentPeriodStart ?? null,
       currentPeriodEnd: existingByEmail?.currentPeriodEnd ?? nowIso,
       nextPaymentDate: null,
       cancelledAt: nowIso,
+      createdAt: existingByEmail?.createdAt ?? nowIso,
       updatedAt: nowIso,
     };
     return { action: 'upsert_subscription', record };

@@ -143,10 +143,15 @@ test('selects Supabase store, normalizes base URL, and maps subscription & trans
   });
   assert.equal(saved.email, 'billing@example.com');
   assert.equal(saved.planId, 'business');
+  assert.equal(saved.billingInterval, 'monthly');
+  assert.equal(saved.paymentProvider, 'paystack');
+  assert.ok(saved.createdAt);
 
   const loaded = await store.getSubscriptionByEmail('billing@example.com');
   assert.ok(loaded);
   assert.equal(loaded.subscriptionCode, 'SUB_biz1');
+  assert.equal(loaded.billingInterval, 'monthly');
+  assert.equal(loaded.paymentProvider, 'paystack');
   assert.equal(requests[0].url, 'https://demo.supabase.co/rest/v1/numera_subscriptions?on_conflict=email');
   assert.equal(requests[0].headers.apikey, 'sb_secret_test_key');
   assert.equal(requests[0].headers.Authorization, undefined);

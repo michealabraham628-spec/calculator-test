@@ -245,9 +245,17 @@ test('mounts Adsterra script once without duplicates and cleans up completely on
   assert.equal(allScripts.length, 1);
   assert.equal(allScripts[0].src, ADSTERRA_UNITS.mobile.src);
 
-  // Cleanup removes script, dataset key, and window.atOptions
+  const unrelatedExternalScript = createMockEl();
+  unrelatedExternalScript.src = 'https://example.com/third-party.js';
+  unrelatedExternalScript.setAttribute('data-external-service', 'true');
+  const headMock = createMockEl();
+  headMock.appendChild(unrelatedExternalScript);
+
+  // Cleanup removes script, dataset key, and window.atOptions without touching unrelated scripts
   cleanupAdsterraBanner(container as unknown as HTMLElement, mockDoc, mockWin);
   assert.equal(allScripts.length, 0);
   assert.equal(container.dataset.adsterraKey, undefined);
   assert.equal('atOptions' in mockWin, false);
+  assert.equal(headMock.children.length, 1);
+  assert.equal(headMock.children[0].src, 'https://example.com/third-party.js');
 });

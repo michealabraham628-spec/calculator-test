@@ -1,4 +1,5 @@
 import { Check } from 'lucide-react';
+import { useI18n } from '../contexts/LanguageContext';
 import type {
   AuthUser,
   PaystackSubscriptionRecord,
@@ -6,15 +7,20 @@ import type {
 } from '../utils/paystackClient';
 import {
   PLANS,
+  getConfiguredPlanPriceLabel,
+  getDisplaySubscriptionInfo,
+  type DisplaySubscriptionInfo,
   type PaidPlanId,
   type PlanId,
   type SupportedCurrency,
 } from '../utils/plans';
 import { CurrencySwitcher } from './CurrencySwitcher';
+import { ExpiredSubscriptionBanner } from './ExpiredSubscriptionBanner';
 import { ThemeToggle } from './ThemeToggle';
 
 interface PlansViewProps {
   currentPlan: PlanId;
+  subscriptionInfo?: DisplaySubscriptionInfo;
   currency: SupportedCurrency;
   detectedCountry: string | null;
   authUser: AuthUser | null;
@@ -33,6 +39,7 @@ interface PlansViewProps {
 
 export function PlansView({
   currentPlan,
+  subscriptionInfo,
   currency,
   detectedCountry,
   authUser,
@@ -48,28 +55,82 @@ export function PlansView({
   isDark,
   onToggleTheme,
 }: PlansViewProps) {
+  const { t, fmt } = useI18n();
   const orderedPlans: PlanId[] = ['free', 'pro', 'business'];
+  const subInfo =
+    subscriptionInfo ??
+    getDisplaySubscriptionInfo(subscriptionRecord, currentPlan);
+  const isPaidExpired = Boolean(subInfo.isPaidExpired && subInfo.expiredPlan);
   const paystackConfigured = Boolean(runtimeConfig?.configured);
   const paystackMode = runtimeConfig?.mode ?? 'unconfigured';
-  const freePrice = PLANS.free.prices[currency].label;
-  const proPrice = PLANS.pro.prices[currency].label;
-  const bizPrice = PLANS.business.prices[currency].label;
+  const freePrice = getConfiguredPlanPriceLabel('free', currency, runtimeConfig?.plans);
+  const proPrice = getConfiguredPlanPriceLabel('pro', currency, runtimeConfig?.plans);
+  const bizPrice = getConfiguredPlanPriceLabel('business', currency, runtimeConfig?.plans);
+  const currencyVerification = runtimeConfig?.currencyVerification?.[currency];
+  const alternateCurrency: SupportedCurrency = currency === 'USD' ? 'NGN' : 'USD';
+  const alternateSymbol = alternateCurrency === 'NGN' ? '₦' : '$';
+  const alternateVerification = runtimeConfig?.currencyVerification?.[alternateCurrency];
+  const alternateHasCode = Boolean(
+    runtimeConfig?.planCodesConfigured[alternateCurrency].pro ||
+      runtimeConfig?.planCodesConfigured[alternateCurrency].business
+  );
+
+  const getPlanVerification = (planId: PaidPlanId) =>
+    currencyVerification?.[planId] ?? null;
 
   const isPlanCodeReady = (planId: PaidPlanId): boolean => {
     if (!runtimeConfig) return false;
     return runtimeConfig.planCodesConfigured[currency][planId];
   };
 
+  const isPlanBlocked = (planId: PaidPlanId): boolean => {
+    if (!paystackConfigured) return false;
+    if (!isPlanCodeReady(planId)) return true;
+    const planCheck = getPlanVerification(planId);
+    return Boolean(planCheck?.blocked);
+  };
+
+  const hasUnverifiedPlan = Boolean(
+    currencyVerification &&
+      (currencyVerification.pro.status === 'unverified' ||
+        currencyVerification.business.status === 'unverified')
+  );
+
+  const showCurrencyBanner =
+    !paystackConfigured ||
+    !isPlanCodeReady('pro') ||
+    !isPlanCodeReady('business') ||
+    isPlanBlocked('pro') ||
+    isPlanBlocked('business') ||
+    Boolean(currencyVerification && !currencyVerification.providerVerified);
+
+  const currencyBannerTone =
+    paystackConfigured &&
+    isPlanCodeReady('pro') &&
+    isPlanCodeReady('business') &&
+    !isPlanBlocked('pro') &&
+    !isPlanBlocked('business') &&
+    hasUnverifiedPlan
+      ? 'border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-300'
+      : 'border-amber-200 dark:border-amber-900/60 text-amber-800 dark:text-amber-300';
+
+  const currencyBannerText = !paystackConfigured
+    ? `${currency} (${currency === 'NGN' ? '₦' : '$'}) monthly checkout cannot be verified yet because Paystack keys are not configured on the server.`
+    : currencyVerification?.summary
+      ? currencyVerification.summary
+      : !isPlanCodeReady('pro') || !isPlanCodeReady('business')
+        ? `${currency} recurring payments are not available for this Paystack account yet. Switch to ${alternateCurrency} (${alternateSymbol}) to subscribe monthly.`
+        : `${currency} plan verification status is pending live confirmation from Paystack.`;
+
   return (
     <section className="space-y-6 min-w-0">
       <div className="flex flex-col sm:flex-row sm:items-start justify-between gap-4">
         <div className="space-y-1.5 min-w-0">
           <h1 className="text-2xl font-bold tracking-tight text-slate-900 dark:text-white">
-            Monthly Subscription Plans
+            {t.plans.monthlyTitle}
           </h1>
           <p className="text-sm text-slate-600 dark:text-slate-400 max-w-2xl">
-            Compare Free ({freePrice}/month), Pro ({proPrice}/month), and Business ({bizPrice}/month).
-            Monthly billing only in NGN (₦) or USD ($).
+            {fmt(t.plans.monthlySubtitle, { free: freePrice, pro: proPrice, biz: bizPrice })}
           </p>
         </div>
         <div className="flex flex-wrap items-center gap-2 shrink-0">
@@ -81,19 +142,25 @@ export function PlansView({
       <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-4 sm:px-5 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
         <div className="min-w-0 space-y-0.5">
           <p className="text-xs font-semibold text-slate-900 dark:text-white">
-            {authUser ? `Signed in as ${authUser.email}` : 'Sign in required for paid plans'}
+            {authUser ? fmt(t.nav.signedInAs, { email: authUser.email }) : t.plans.signInRequiredForPaid}
           </p>
           <p className="text-xs text-slate-500 dark:text-slate-400">
             {detectedCountry === 'NG'
               ? 'Nigeria detected · Default currency NGN (₦)'
               : detectedCountry === 'US'
                 ? 'United States detected · Default currency USD ($)'
-                : `Billing currency: ${currency}`}
+                : fmt(t.plans.billingCurrencyLabel, {
+                    currency,
+                    symbol: currency === 'NGN' ? '₦' : '$',
+                  })}
             {paystackConfigured
               ? paystackMode === 'test'
-                ? ' · Paystack Test Mode'
-                : ' · Paystack Live'
-              : ' · Paystack keys not yet configured on server'}
+                ? ` · ${t.plans.paystackTestMode}`
+                : ` · ${t.plans.paystackLive}`
+              : ` · ${t.plans.paystackNotConfigured}`}
+            {paystackConfigured && currencyVerification?.providerVerified && (
+              <span>{` · Verified with Paystack · ${currency} (${currency === 'NGN' ? '₦' : '$'})`}</span>
+            )}
           </p>
           {checkoutError && (
             <p role="alert" className="text-xs text-rose-600 dark:text-rose-400 pt-0.5">
@@ -109,7 +176,7 @@ export function PlansView({
               onClick={onOpenAuth}
               className="px-3.5 py-2 text-xs font-medium bg-slate-900 dark:bg-white text-white dark:text-slate-900 hover:bg-slate-800 dark:hover:bg-slate-100 rounded-lg whitespace-nowrap focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-600"
             >
-              Sign In or Register
+              {t.plans.signInOrRegister}
             </button>
           ) : (
             paystackConfigured &&
@@ -120,74 +187,101 @@ export function PlansView({
                 onClick={onManagePaystackBilling}
                 className="px-3.5 py-2 text-xs font-medium bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 text-slate-900 dark:text-white rounded-lg whitespace-nowrap focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-600 disabled:opacity-60"
               >
-                {isManagingBilling ? 'Opening...' : 'Manage Billing'}
+                {isManagingBilling ? t.plans.openingBilling : t.plans.manageBilling}
               </button>
             )
           )}
         </div>
       </div>
 
-      {paystackConfigured && (!isPlanCodeReady('pro') || !isPlanCodeReady('business')) && (
-        <div className="bg-white dark:bg-slate-900 border border-amber-200 dark:border-amber-900/60 rounded-xl px-4 py-3 text-xs text-amber-800 dark:text-amber-300 flex flex-col sm:flex-row sm:items-center justify-between gap-2">
-          <span>
-            {currency} recurring Paystack plan codes are not configured yet. Switch to{' '}
-            {currency === 'USD' ? 'NGN (₦)' : 'USD ($)'} to subscribe in Test Mode, or add
-            the {currency} plan codes in environment secrets.
-          </span>
-          {currency === 'USD' && runtimeConfig?.planCodesConfigured.NGN.pro && (
-            <button
-              type="button"
-              onClick={() => onCurrencyChange('NGN')}
-              className="px-3 py-1.5 text-xs font-medium bg-amber-100 dark:bg-amber-900/50 hover:bg-amber-200 dark:hover:bg-amber-900 rounded-lg whitespace-nowrap shrink-0"
-            >
-              Switch to NGN (₦)
-            </button>
-          )}
+      {showCurrencyBanner && (
+        <div
+          className={`bg-white dark:bg-slate-900 border rounded-xl px-4 py-3 text-xs flex flex-col sm:flex-row sm:items-center justify-between gap-2 ${currencyBannerTone}`}
+        >
+          <span>{currencyBannerText}</span>
+          {paystackConfigured &&
+            alternateHasCode &&
+            (alternateVerification ? alternateVerification.checkoutReady : true) && (
+              <button
+                type="button"
+                onClick={() => onCurrencyChange(alternateCurrency)}
+                className="px-3 py-1.5 text-xs font-medium bg-amber-100 dark:bg-amber-900/50 hover:bg-amber-200 dark:hover:bg-amber-900 rounded-lg whitespace-nowrap shrink-0 text-amber-900 dark:text-amber-200"
+              >
+                Switch to {alternateCurrency} ({alternateSymbol})
+              </button>
+            )}
         </div>
       )}
 
-      <div className="grid grid-cols-1 lg:grid-cols-3 gap-6 items-stretch">
+      {authUser && isPaidExpired && subInfo.expiredPlan && (
+        <ExpiredSubscriptionBanner
+          expiredPlan={subInfo.expiredPlan}
+          expiredAt={subInfo.expiredAt}
+          statusLabelOverride={
+            subInfo.status === 'cancelled'
+              ? t.dashboard.cancelled
+              : t.dashboard.expired
+          }
+          isRenewing={submittingPlan === subInfo.expiredPlan}
+          onRenew={(planId) => onSelectPlan(planId)}
+          onChooseAnotherPlan={() => {
+            const el = document.getElementById('numera-plan-cards');
+            if (el) el.scrollIntoView({ behavior: 'smooth', block: 'start' });
+          }}
+        />
+      )}
+
+      <div id="numera-plan-cards" className="grid grid-cols-1 lg:grid-cols-3 gap-6 items-stretch">
         {orderedPlans.map((planId) => {
           const plan = PLANS[planId];
-          const isActive = currentPlan === planId;
+          const isActive = !isPaidExpired && currentPlan === planId;
+          const isExpiredThis =
+            Boolean(authUser) && isPaidExpired && subInfo.expiredPlan === planId;
           const isFeaturedPro = planId === 'pro';
           const isSubmittingThis = submittingPlan === planId;
-          const priceLabel = plan.prices[currency].label;
-          const planMissingCode =
-            planId !== 'free' && paystackConfigured && !isPlanCodeReady(planId);
+          const priceLabel = getConfiguredPlanPriceLabel(planId, currency, runtimeConfig?.plans);
+          const planUnavailable = planId !== 'free' && isPlanBlocked(planId);
+          const planVerification = planId !== 'free' ? getPlanVerification(planId) : null;
           const featureItems = plan.featureItems(currency, priceLabel);
 
-          const cardBorderClass = isActive
-            ? isFeaturedPro
-              ? 'border-blue-600'
-              : 'border-slate-900 dark:border-white'
-            : isFeaturedPro
-              ? 'border-blue-600'
-              : 'border-slate-200 dark:border-slate-800';
+          const cardBorderClass = isExpiredThis
+            ? 'border-amber-400 dark:border-amber-700'
+            : isActive
+              ? isFeaturedPro
+                ? 'border-blue-600'
+                : 'border-slate-900 dark:border-white'
+              : isFeaturedPro
+                ? 'border-blue-600'
+                : 'border-slate-200 dark:border-slate-800';
 
           let buttonLabel = '';
           let buttonClass = '';
           if (isActive) {
-            buttonLabel = `Active on ${plan.name}`;
+            buttonLabel = `${t.plans.active} · ${t.plans[planId].name}`;
             buttonClass =
               'bg-slate-100 dark:bg-slate-800 text-slate-500 dark:text-slate-400 cursor-default';
           } else if (planId === 'pro') {
             buttonLabel = isSubmittingThis
-              ? 'Connecting...'
-              : planMissingCode
-                ? `${currency} Plan Unavailable`
-                : `Subscribe to Pro (${priceLabel}/mo)`;
+              ? t.plans.connecting
+              : planUnavailable
+                ? fmt(t.plans.planUnavailable, { currency })
+                : isExpiredThis
+                  ? `${fmt(t.dashboard.renewPlanCta, { plan: t.plans.pro.name })} (${priceLabel}/mo)`
+                  : fmt(t.plans.subscribeToPro, { price: priceLabel });
             buttonClass = 'bg-blue-600 hover:bg-blue-700 text-white';
           } else if (planId === 'business') {
             buttonLabel = isSubmittingThis
-              ? 'Connecting...'
-              : planMissingCode
-                ? `${currency} Plan Unavailable`
-                : `Subscribe to Business (${priceLabel}/mo)`;
-            buttonClass =
-              'bg-slate-900 dark:bg-white hover:bg-slate-800 dark:hover:bg-slate-100 text-white dark:text-slate-900';
+              ? t.plans.connecting
+              : planUnavailable
+                ? fmt(t.plans.planUnavailable, { currency })
+                : isExpiredThis
+                  ? `${fmt(t.dashboard.renewPlanCta, { plan: t.plans.business.name })} (${priceLabel}/mo)`
+                  : fmt(t.plans.subscribeToBusiness, { price: priceLabel });
+            buttonClass = isExpiredThis
+              ? 'bg-blue-600 hover:bg-blue-700 text-white'
+              : 'bg-slate-900 dark:bg-white hover:bg-slate-800 dark:hover:bg-slate-100 text-white dark:text-slate-900';
           } else {
-            buttonLabel = 'Current Free Tier';
+            buttonLabel = isPaidExpired ? t.plans.free.name : t.plans.currentFreeTier;
             buttonClass =
               'bg-slate-100 dark:bg-slate-800 text-slate-500 dark:text-slate-400 cursor-default';
           }
@@ -196,43 +290,52 @@ export function PlansView({
             isActive ||
             planId === 'free' ||
             submittingPlan !== null ||
-            planMissingCode;
+            planUnavailable;
 
           return (
             <div
               key={planId}
-              className={`min-w-0 bg-white dark:bg-slate-900 rounded-xl p-5 sm:p-6 flex flex-col justify-between gap-6 border ${cardBorderClass}`}
+              className={`min-w-0 bg-white dark:bg-slate-900 rounded-xl p-5 sm:p-6 flex flex-col justify-between gap-6 border text-start ${cardBorderClass}`}
             >
               <div className="space-y-5">
                 <div className="space-y-1.5">
                   <div className="flex items-center justify-between gap-2 text-xs text-slate-500 dark:text-slate-400">
-                    <span>{plan.kicker}</span>
-                    {isActive ? (
+                    <span>{t.plans[planId].kicker}</span>
+                    {isExpiredThis ? (
+                      <span className="font-semibold text-amber-700 dark:text-amber-300">
+                        {t.dashboard.expired}
+                      </span>
+                    ) : isActive ? (
                       <span className="font-semibold text-slate-900 dark:text-white">
-                        Active
+                        {t.plans.active}
                       </span>
                     ) : (
                       isFeaturedPro && (
                         <span className="font-semibold text-blue-600 dark:text-blue-400">
-                          Recommended
+                          {t.plans.recommended}
                         </span>
                       )
                     )}
                   </div>
                   <h2 className="text-xl font-bold tracking-tight text-slate-900 dark:text-white">
-                    {plan.name}
+                    {t.plans[planId].name}
                   </h2>
                   <p className="text-xs text-slate-600 dark:text-slate-400 leading-relaxed">
-                    {plan.descriptionByCurrency[currency]}
+                    {t.plans[planId].desc}
                   </p>
+                  {paystackConfigured && planId !== 'free' && planVerification?.blocked && planVerification.reason && (
+                    <p className="text-[11px] text-amber-700 dark:text-amber-300 leading-snug pt-0.5">
+                      {planVerification.reason}
+                    </p>
+                  )}
                 </div>
 
                 <div className="pt-3 border-t border-slate-100 dark:border-slate-800 flex items-baseline gap-1">
-                  <span className="font-mono text-3xl font-bold tabular-nums text-slate-900 dark:text-white">
+                  <span dir="ltr" className="font-mono text-3xl font-bold tabular-nums text-slate-900 dark:text-white">
                     {priceLabel}
                   </span>
                   <span className="text-xs text-slate-500 dark:text-slate-400">
-                    / month
+                    {t.plans.perMonth}
                   </span>
                 </div>
 

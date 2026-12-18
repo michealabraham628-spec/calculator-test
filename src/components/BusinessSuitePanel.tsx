@@ -1,11 +1,15 @@
 import { useEffect, useMemo, useState, type FormEvent } from 'react';
 import {
   Briefcase,
+  Calendar,
   CheckCircle2,
+  Edit3,
   FileDown,
   FileSpreadsheet,
+  FolderKanban,
   Lock,
   Plus,
+  RefreshCw,
   RotateCcw,
   Save,
   Trash2,
@@ -14,16 +18,26 @@ import {
   BUSINESS_TOOL_META,
   computeWorkspaceAnalytics,
   createDefaultWorkspace,
+  createProjectFromWorkspaceTemplate,
   formatToolCurrency,
   formatToolPercent,
+  getReportingPeriodMeta,
+  isBusinessToolId,
+  normalizeWorkspaceData,
+  syncWorkspaceWithProject,
   type BusinessToolId,
+  type ReportingPeriodId,
   type SmartWorkspaceData,
   type ToolEvaluationResult,
+  type WorkspacePriceOption,
   type WorkspaceProduct,
+  type WorkspaceProject,
+  type WorkspaceSavedCalculation,
   type WorkspaceScenario,
 } from '../utils/financialTools';
 import {
   evaluateBusinessToolOnServer,
+  evaluateFinancialToolOnServer,
   fetchBusinessWorkspace,
   resetBusinessWorkspace,
   saveBusinessWorkspace,
@@ -142,23 +156,45 @@ export function BusinessSuitePanel({
     business_discount: buildDefaults('business_discount'),
   }));
   const [saveToHistory, setSaveToHistory] = useState(true);
+  const [calcCurrency, setCalcCurrency] = useState<SupportedCurrency>(currency);
   const [isCalculating, setIsCalculating] = useState(false);
   const [calcError, setCalcError] = useState<string | null>(null);
   const [calcResult, setCalcResult] = useState<Extract<ToolEvaluationResult, { ok: true }> | null>(
     null
   );
 
-  const [workspace, setWorkspace] = useState<SmartWorkspaceData>(createDefaultWorkspace);
+  const [workspace, setWorkspace] = useState<SmartWorkspaceData>(() =>
+    normalizeWorkspaceData(createDefaultWorkspace())
+  );
   const [workspaceLoading, setWorkspaceLoading] = useState(false);
   const [workspaceSaving, setWorkspaceSaving] = useState(false);
   const [workspaceNotice, setWorkspaceNotice] = useState<{
     tone: 'success' | 'error';
     text: string;
   } | null>(null);
+  const [newProjectName, setNewProjectName] = useState('');
+  const [newProjectCurrency, setNewProjectCurrency] = useState<SupportedCurrency>(currency);
+  const [showNewProjectForm, setShowNewProjectForm] = useState(false);
+  const [editingCalcId, setEditingCalcId] = useState<string | null>(null);
+  const [editingCalcName, setEditingCalcName] = useState('');
+  const [editingCalcNote, setEditingCalcNote] = useState('');
+  const [editingCalcInputs, setEditingCalcInputs] = useState<Record<string, string>>({});
+  const [isRecalculatingSaved, setIsRecalculatingSaved] = useState(false);
+  const [calcProjectNotice, setCalcProjectNotice] = useState<string | null>(null);
+  const [addProjectCalcToolId, setAddProjectCalcToolId] = useState<BusinessToolId>('business_profit');
+  const [addProjectCalcName, setAddProjectCalcName] = useState('');
+  const [showAddProjectCalc, setShowAddProjectCalc] = useState(false);
 
   const canAccess = plan === 'business';
-  const currencySymbol = currency === 'NGN' ? '₦' : '$';
-  const money = (n: number) => formatToolCurrency(n, currency);
+  const calcCurrencySymbol = calcCurrency === 'NGN' ? '₦' : '$';
+
+  useEffect(() => {
+    setCalcCurrency(currency);
+    setNewProjectCurrency(currency);
+    setCalcResult(null);
+    setCalcError(null);
+    setCalcProjectNotice(null);
+  }, [currency]);
 
   useEffect(() => {
     if (initialSubView) {
@@ -182,7 +218,7 @@ export function BusinessSuitePanel({
     fetchBusinessWorkspace()
       .then((res) => {
         if (!cancelled && res.workspace) {
-          setWorkspace(res.workspace);
+          setWorkspace(normalizeWorkspaceData(res.workspace));
         }
       })
       .catch(() => {
@@ -197,6 +233,43 @@ export function BusinessSuitePanel({
   }, [authUser, canAccess]);
 
   const analytics = useMemo(() => computeWorkspaceAnalytics(workspace), [workspace]);
+  const projects = workspace.projects ?? [];
+  const activeProject =
+    projects.find((p) => p.id === workspace.activeProjectId) ?? projects[0];
+  const workspaceCurrency: SupportedCurrency =
+    activeProject?.currency === 'USD' || activeProject?.currency === 'NGN'
+      ? activeProject.currency
+      : workspace.currency === 'USD'
+        ? 'USD'
+        : 'NGN';
+  const currencySymbol = workspaceCurrency === 'NGN' ? '₦' : '$';
+  const money = (n: number) => formatToolCurrency(n, workspaceCurrency);
+  const savedCalculations = activeProject?.savedCalculations ?? workspace.savedCalculations ?? [];
+  const mixedSavedCalculations = savedCalculations.filter(
+    (item) => item.currency !== workspaceCurrency
+  );
+  const priceOptions = activeProject?.priceOptions ?? workspace.priceOptions ?? [];
+
+  const updateActiveProject = (
+    updater: (project: WorkspaceProject) => WorkspaceProject,
+    baseWorkspace: SmartWorkspaceData = workspace
+  ): SmartWorkspaceData => {
+    const normalized = normalizeWorkspaceData(baseWorkspace);
+    const list = normalized.projects ?? [];
+    const targetId = normalized.activeProjectId ?? list[0]?.id;
+    const nowIso = new Date().toISOString();
+    const nextProjects = list.map((proj) =>
+      proj.id === targetId ? { ...updater(proj), updatedAt: nowIso } : proj
+    );
+    return syncWorkspaceWithProject(
+      {
+        ...normalized,
+        projects: nextProjects,
+        updatedAt: nowIso,
+      },
+      targetId
+    );
+  };
 
   const currentMeta = BUSINESS_TOOL_META.find((m) => m.id === activeTool)!;
   const fields = BUSINESS_FIELDS[activeTool];
@@ -214,12 +287,13 @@ export function BusinessSuitePanel({
     }
 
     setCalcError(null);
+    setCalcProjectNotice(null);
     setIsCalculating(true);
     try {
       const payload = await evaluateBusinessToolOnServer({
         toolId: activeTool,
         inputs: activeInputs,
-        currency,
+        currency: calcCurrency,
         saveToHistory,
       });
       setCalcResult(payload);
@@ -237,7 +311,10 @@ export function BusinessSuitePanel({
     }
   };
 
-  const handleSaveWorkspace = async () => {
+  const persistWorkspacePayload = async (
+    nextWorkspace: SmartWorkspaceData,
+    successMessage: string
+  ) => {
     if (!authUser) {
       onOpenAuth();
       return;
@@ -249,11 +326,11 @@ export function BusinessSuitePanel({
     setWorkspaceSaving(true);
     setWorkspaceNotice(null);
     try {
-      const res = await saveBusinessWorkspace(workspace);
-      setWorkspace(res.workspace);
+      const res = await saveBusinessWorkspace(nextWorkspace);
+      setWorkspace(normalizeWorkspaceData(res.workspace));
       setWorkspaceNotice({
         tone: 'success',
-        text: 'Smart Workspace saved to your Business account.',
+        text: successMessage,
       });
     } catch (err) {
       setWorkspaceNotice({
@@ -265,13 +342,63 @@ export function BusinessSuitePanel({
     }
   };
 
+  const handleSaveWorkspace = async () => {
+    await persistWorkspacePayload(
+      workspace,
+      `Saved project "${activeProject?.name ?? workspace.businessName}" to your Business workspace.`
+    );
+  };
+
+  const handleSaveCurrentCalculatorToProject = async () => {
+    if (!calcResult || !authUser || !canAccess) return;
+    const nowIso = new Date().toISOString();
+    const primary = calcResult.metrics[0];
+    const cleanInputs: Record<string, string> = {};
+    for (const [k, v] of Object.entries(activeInputs)) {
+      cleanInputs[k] = String(v);
+    }
+    const entryCurrency: SupportedCurrency = calcResult.currency ?? calcCurrency;
+    const newEntry: WorkspaceSavedCalculation = {
+      id: `wscalc_${Date.now()}`,
+      name: `${calcResult.title} (${new Date().toLocaleDateString('en-US', { month: 'short', day: 'numeric' })})`,
+      toolId: calcResult.toolId,
+      inputs: cleanInputs,
+      currency: entryCurrency,
+      primaryMetricLabel: primary?.label ?? 'Result',
+      primaryMetricValue: primary?.value ?? calcResult.summary.slice(0, 50),
+      summary: calcResult.summary,
+      createdAt: nowIso,
+      updatedAt: nowIso,
+    };
+    const nextWs = updateActiveProject((proj) => ({
+      ...proj,
+      savedCalculations: [newEntry, ...proj.savedCalculations],
+    }));
+    setWorkspace(nextWs);
+    setWorkspaceSaving(true);
+    try {
+      const res = await saveBusinessWorkspace(nextWs);
+      setWorkspace(normalizeWorkspaceData(res.workspace));
+      setCalcProjectNotice(
+        entryCurrency !== workspaceCurrency
+          ? `Saved in ${entryCurrency} to project "${activeProject?.name ?? workspace.businessName}" (${workspaceCurrency}). Kept separate with no automatic FX conversion.`
+          : `Saved to project "${activeProject?.name ?? workspace.businessName}".`
+      );
+    } catch (err) {
+      setCalcError(err instanceof Error ? err.message : 'Unable to save to project.');
+    } finally {
+      setWorkspaceSaving(false);
+    }
+  };
+
   const handleResetWorkspace = async () => {
     if (!authUser || !canAccess) return;
     setWorkspaceSaving(true);
     setWorkspaceNotice(null);
     try {
       const res = await resetBusinessWorkspace();
-      setWorkspace(res.workspace);
+      setWorkspace(normalizeWorkspaceData(res.workspace));
+      setEditingCalcId(null);
       setWorkspaceNotice({
         tone: 'success',
         text: 'Workspace reset to starter template.',
@@ -286,68 +413,334 @@ export function BusinessSuitePanel({
     }
   };
 
-  const updateProduct = (id: string, patch: Partial<WorkspaceProduct>) => {
-    setWorkspace((prev) => ({
-      ...prev,
-      products: prev.products.map((p) => (p.id === id ? { ...p, ...patch } : p)),
+  const handleSelectProject = (projectId: string) => {
+    setEditingCalcId(null);
+    setWorkspaceNotice(null);
+    setWorkspace((prev) => syncWorkspaceWithProject(normalizeWorkspaceData(prev), projectId));
+  };
+
+  const handleCreateProject = async (e: FormEvent) => {
+    e.preventDefault();
+    const trimmed = newProjectName.trim();
+    if (!trimmed) return;
+    const created = createProjectFromWorkspaceTemplate({
+      id: `proj_${Date.now()}`,
+      name: trimmed,
+      businessName: trimmed,
+      currency: newProjectCurrency,
+      savedCalculations: [],
+    });
+    const normalized = normalizeWorkspaceData(workspace);
+    const nextWs = syncWorkspaceWithProject(
+      {
+        ...normalized,
+        projects: [...(normalized.projects ?? []), created],
+        updatedAt: new Date().toISOString(),
+      },
+      created.id
+    );
+    setWorkspace(nextWs);
+    setNewProjectName('');
+    setShowNewProjectForm(false);
+    await persistWorkspacePayload(nextWs, `Created ${created.currency} project "${created.name}".`);
+  };
+
+  const handleDeleteActiveProject = async () => {
+    if (projects.length <= 1 || !activeProject) return;
+    const remaining = projects.filter((p) => p.id !== activeProject.id);
+    const nextWs = syncWorkspaceWithProject(
+      {
+        ...normalizeWorkspaceData(workspace),
+        projects: remaining,
+        updatedAt: new Date().toISOString(),
+      },
+      remaining[0].id
+    );
+    setWorkspace(nextWs);
+    setEditingCalcId(null);
+    await persistWorkspacePayload(nextWs, `Removed project "${activeProject.name}".`);
+  };
+
+  const handleAddCalculationToProject = async (e: FormEvent) => {
+    e.preventDefault();
+    if (!authUser) {
+      onOpenAuth();
+      return;
+    }
+    if (!canAccess) {
+      onRequestUpgrade();
+      return;
+    }
+    setIsRecalculatingSaved(true);
+    setWorkspaceNotice(null);
+    try {
+      const defaults = buildDefaults(addProjectCalcToolId);
+      const res = await evaluateBusinessToolOnServer({
+        toolId: addProjectCalcToolId,
+        inputs: defaults,
+        currency: workspaceCurrency,
+        saveToHistory: false,
+      });
+      const nowIso = new Date().toISOString();
+      const primary = res.metrics[0];
+      const newEntry: WorkspaceSavedCalculation = {
+        id: `wscalc_${Date.now()}`,
+        name: addProjectCalcName.trim() || res.title,
+        toolId: addProjectCalcToolId,
+        inputs: defaults,
+        currency: workspaceCurrency,
+        primaryMetricLabel: primary?.label ?? 'Result',
+        primaryMetricValue: primary?.value ?? res.summary.slice(0, 50),
+        summary: res.summary,
+        createdAt: nowIso,
+        updatedAt: nowIso,
+      };
+      const nextWs = updateActiveProject((proj) => ({
+        ...proj,
+        savedCalculations: [newEntry, ...proj.savedCalculations],
+      }));
+      setWorkspace(nextWs);
+      setAddProjectCalcName('');
+      setShowAddProjectCalc(false);
+      await persistWorkspacePayload(
+        nextWs,
+        `Added "${newEntry.name}" to "${activeProject?.name ?? 'project'}". Click Edit Inputs anytime to customize figures.`
+      );
+      setEditingCalcId(newEntry.id);
+      setEditingCalcName(newEntry.name);
+      setEditingCalcNote(newEntry.note ?? '');
+      setEditingCalcInputs(newEntry.inputs);
+    } catch (err) {
+      setWorkspaceNotice({
+        tone: 'error',
+        text: err instanceof Error ? err.message : 'Unable to add calculation to project.',
+      });
+    } finally {
+      setIsRecalculatingSaved(false);
+    }
+  };
+
+  const handleStartEditSavedCalc = (item: WorkspaceSavedCalculation) => {
+    setEditingCalcId(item.id);
+    setEditingCalcName(item.name);
+    setEditingCalcNote(item.note ?? '');
+    setEditingCalcInputs({ ...item.inputs });
+  };
+
+  const handleRecalculateSavedCalc = async (item: WorkspaceSavedCalculation) => {
+    if (!authUser) {
+      onOpenAuth();
+      return;
+    }
+    if (!canAccess) {
+      onRequestUpgrade();
+      return;
+    }
+    setIsRecalculatingSaved(true);
+    setWorkspaceNotice(null);
+    try {
+      const evaluated = isBusinessToolId(item.toolId)
+        ? await evaluateBusinessToolOnServer({
+            toolId: item.toolId,
+            inputs: editingCalcInputs,
+            currency: item.currency,
+            saveToHistory: false,
+          })
+        : await evaluateFinancialToolOnServer({
+            toolId: item.toolId,
+            inputs: editingCalcInputs,
+            currency: item.currency,
+            saveToHistory: false,
+          });
+
+      const primary = evaluated.metrics[0];
+      const nowIso = new Date().toISOString();
+      const nextWs = updateActiveProject((proj) => ({
+        ...proj,
+        savedCalculations: proj.savedCalculations.map((c) =>
+          c.id === item.id
+            ? {
+                ...c,
+                name: editingCalcName.trim() || c.name,
+                note: editingCalcNote.trim() || undefined,
+                inputs: { ...editingCalcInputs },
+                primaryMetricLabel: primary?.label ?? c.primaryMetricLabel,
+                primaryMetricValue: primary?.value ?? evaluated.summary.slice(0, 50),
+                summary: evaluated.summary,
+                updatedAt: nowIso,
+              }
+            : c
+        ),
+      }));
+      setWorkspace(nextWs);
+      const res = await saveBusinessWorkspace(nextWs);
+      setWorkspace(normalizeWorkspaceData(res.workspace));
+      setEditingCalcId(null);
+      setWorkspaceNotice({
+        tone: 'success',
+        text: `Recalculated and saved "${editingCalcName.trim() || item.name}".`,
+      });
+    } catch (err) {
+      setWorkspaceNotice({
+        tone: 'error',
+        text: err instanceof Error ? err.message : 'Unable to recalculate saved inputs.',
+      });
+    } finally {
+      setIsRecalculatingSaved(false);
+    }
+  };
+
+  const handleRemoveSavedCalc = async (calcId: string) => {
+    const nextWs = updateActiveProject((proj) => ({
+      ...proj,
+      savedCalculations: proj.savedCalculations.filter((c) => c.id !== calcId),
     }));
+    setWorkspace(nextWs);
+    if (editingCalcId === calcId) setEditingCalcId(null);
+    await persistWorkspacePayload(nextWs, 'Removed calculation from project.');
+  };
+
+  const updateProduct = (id: string, patch: Partial<WorkspaceProduct>) => {
+    setWorkspace((prev) =>
+      updateActiveProject(
+        (proj) => ({
+          ...proj,
+          products: proj.products.map((p) => (p.id === id ? { ...p, ...patch } : p)),
+        }),
+        prev
+      )
+    );
   };
 
   const addProduct = () => {
     const idx = workspace.products.length + 1;
-    setWorkspace((prev) => ({
-      ...prev,
-      products: [
-        ...prev.products,
-        {
-          id: `prod_${Date.now()}_${idx}`,
-          name: `Product ${idx}`,
-          unitCost: 2500,
-          sellingPrice: 5000,
-          monthlyUnits: 100,
-          allocatedOverhead: 20000,
-        },
-      ],
-    }));
+    setWorkspace((prev) =>
+      updateActiveProject(
+        (proj) => ({
+          ...proj,
+          products: [
+            ...proj.products,
+            {
+              id: `prod_${Date.now()}_${idx}`,
+              name: `Product ${idx}`,
+              unitCost: 2500,
+              sellingPrice: 5000,
+              monthlyUnits: 100,
+              allocatedOverhead: 20000,
+            },
+          ],
+        }),
+        prev
+      )
+    );
   };
 
   const removeProduct = (id: string) => {
-    setWorkspace((prev) => ({
-      ...prev,
-      products: prev.products.filter((p) => p.id !== id),
-    }));
+    setWorkspace((prev) =>
+      updateActiveProject(
+        (proj) => ({
+          ...proj,
+          products: proj.products.filter((p) => p.id !== id),
+        }),
+        prev
+      )
+    );
+  };
+
+  const updatePriceOption = (id: string, patch: Partial<WorkspacePriceOption>) => {
+    setWorkspace((prev) =>
+      updateActiveProject(
+        (proj) => ({
+          ...proj,
+          priceOptions: proj.priceOptions.map((o) => (o.id === id ? { ...o, ...patch } : o)),
+        }),
+        prev
+      )
+    );
+  };
+
+  const addPriceOption = () => {
+    const idx = priceOptions.length;
+    const letter = String.fromCharCode(65 + (idx % 26));
+    const last = priceOptions[priceOptions.length - 1];
+    setWorkspace((prev) =>
+      updateActiveProject(
+        (proj) => ({
+          ...proj,
+          priceOptions: [
+            ...proj.priceOptions,
+            {
+              id: `opt_${Date.now()}_${idx}`,
+              label: `Option ${letter}`,
+              sellingPrice: (last?.sellingPrice ?? 5000) + 1000,
+              unitCost: last?.unitCost ?? 3000,
+              expectedUnits: Math.max(10, (last?.expectedUnits ?? 120) - 10),
+              fixedOverhead: last?.fixedOverhead ?? 120000,
+            },
+          ],
+        }),
+        prev
+      )
+    );
+  };
+
+  const removePriceOption = (id: string) => {
+    setWorkspace((prev) =>
+      updateActiveProject(
+        (proj) => ({
+          ...proj,
+          priceOptions: proj.priceOptions.filter((o) => o.id !== id),
+        }),
+        prev
+      )
+    );
   };
 
   const updateScenario = (id: string, patch: Partial<WorkspaceScenario>) => {
-    setWorkspace((prev) => ({
-      ...prev,
-      scenarios: prev.scenarios.map((s) => (s.id === id ? { ...s, ...patch } : s)),
-    }));
+    setWorkspace((prev) =>
+      updateActiveProject(
+        (proj) => ({
+          ...proj,
+          scenarios: proj.scenarios.map((s) => (s.id === id ? { ...s, ...patch } : s)),
+        }),
+        prev
+      )
+    );
   };
 
   const addScenario = () => {
     const idx = workspace.scenarios.length + 1;
-    setWorkspace((prev) => ({
-      ...prev,
-      scenarios: [
-        ...prev.scenarios,
-        {
-          id: `scen_${Date.now()}_${idx}`,
-          name: `Scenario ${idx}`,
-          priceChangePct: 5,
-          costChangePct: -5,
-          volumeChangePct: 10,
-          overheadChangePct: 0,
-        },
-      ],
-    }));
+    setWorkspace((prev) =>
+      updateActiveProject(
+        (proj) => ({
+          ...proj,
+          scenarios: [
+            ...proj.scenarios,
+            {
+              id: `scen_${Date.now()}_${idx}`,
+              name: `Scenario ${idx}`,
+              priceChangePct: 5,
+              costChangePct: -5,
+              volumeChangePct: 10,
+              overheadChangePct: 0,
+            },
+          ],
+        }),
+        prev
+      )
+    );
   };
 
   const removeScenario = (id: string) => {
-    setWorkspace((prev) => ({
-      ...prev,
-      scenarios: prev.scenarios.filter((s) => s.id !== id),
-    }));
+    setWorkspace((prev) =>
+      updateActiveProject(
+        (proj) => ({
+          ...proj,
+          scenarios: proj.scenarios.filter((s) => s.id !== id),
+        }),
+        prev
+      )
+    );
   };
 
   return (
@@ -488,6 +881,35 @@ export function BusinessSuitePanel({
                 </p>
               </div>
 
+              <div className="space-y-1.5 pb-2 border-b border-slate-100 dark:border-slate-800">
+                <div className="flex items-center justify-between gap-2">
+                  <label
+                    htmlFor="biz-calc-currency"
+                    className="text-xs font-medium text-slate-700 dark:text-slate-300"
+                  >
+                    Calculation Currency
+                  </label>
+                  <select
+                    id="biz-calc-currency"
+                    value={calcCurrency}
+                    onChange={(e) => {
+                      const next = e.target.value === 'USD' ? 'USD' : 'NGN';
+                      setCalcCurrency(next);
+                      setCalcResult(null);
+                      setCalcError(null);
+                      setCalcProjectNotice(null);
+                    }}
+                    className="h-8 px-2.5 text-xs font-semibold bg-white dark:bg-slate-950 border border-slate-200 dark:border-slate-700 rounded-lg text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-blue-600"
+                  >
+                    <option value="NGN">NGN (₦)</option>
+                    <option value="USD">USD ($)</option>
+                  </select>
+                </div>
+                <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                  No automatic NGN ↔ USD conversion.
+                </p>
+              </div>
+
               <div className="space-y-3">
                 {fields.map((field) => {
                   const inputId = `biz-${activeTool}-${field.key}`;
@@ -503,7 +925,7 @@ export function BusinessSuitePanel({
                       <div className="relative flex items-center">
                         {field.unit === 'currency' && (
                           <span className="absolute left-3 text-xs font-mono text-slate-500 dark:text-slate-400">
-                            {currencySymbol}
+                            {calcCurrencySymbol}
                           </span>
                         )}
                         <input
@@ -577,6 +999,9 @@ export function BusinessSuitePanel({
                       <div className="inline-flex items-center gap-1.5 text-xs font-semibold text-emerald-600 dark:text-emerald-400">
                         <CheckCircle2 className="w-3.5 h-3.5" aria-hidden="true" />
                         <span>Business Analysis Ready</span>
+                        <span className="ml-1 font-mono text-[11px] font-semibold text-slate-600 dark:text-slate-300">
+                          · {calcResult.currency} ({calcResult.currency === 'NGN' ? '₦' : '$'})
+                        </span>
                       </div>
                       <h4 className="text-base font-bold text-slate-900 dark:text-white">
                         {calcResult.title}
@@ -586,21 +1011,45 @@ export function BusinessSuitePanel({
                       </p>
                     </div>
 
-                    <button
-                      type="button"
-                      onClick={() =>
-                        downloadToolPdfReport({
-                          result: calcResult,
-                          accountEmail: authUser?.email,
-                          planName: 'Business',
-                        })
-                      }
-                      className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg bg-slate-900 dark:bg-white hover:bg-slate-800 dark:hover:bg-slate-100 text-white dark:text-slate-900 text-xs font-semibold whitespace-nowrap shrink-0"
-                    >
-                      <FileDown className="w-3.5 h-3.5" aria-hidden="true" />
-                      <span>Export PDF</span>
-                    </button>
+                    <div className="flex flex-wrap items-center gap-2 shrink-0">
+                      <button
+                        type="button"
+                        disabled={workspaceSaving}
+                        onClick={handleSaveCurrentCalculatorToProject}
+                        className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg border border-blue-200 dark:border-blue-800 bg-blue-50 dark:bg-blue-950/40 hover:bg-blue-100 dark:hover:bg-blue-950/70 text-blue-700 dark:text-blue-300 text-xs font-semibold whitespace-nowrap disabled:opacity-60"
+                      >
+                        <FolderKanban className="w-3.5 h-3.5" aria-hidden="true" />
+                        <span>Save to Project</span>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() =>
+                          downloadToolPdfReport({
+                            result: calcResult,
+                            accountEmail: authUser?.email,
+                            planName: 'Business',
+                          })
+                        }
+                        className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg bg-slate-900 dark:bg-white hover:bg-slate-800 dark:hover:bg-slate-100 text-white dark:text-slate-900 text-xs font-semibold whitespace-nowrap"
+                      >
+                        <FileDown className="w-3.5 h-3.5" aria-hidden="true" />
+                        <span>Export PDF</span>
+                      </button>
+                    </div>
                   </div>
+
+                  {calcProjectNotice && (
+                    <div className="rounded-lg border border-emerald-200 dark:border-emerald-900/60 bg-emerald-50/70 dark:bg-emerald-950/30 px-3 py-2 flex items-center justify-between gap-2 text-xs text-emerald-800 dark:text-emerald-300">
+                      <span>{calcProjectNotice}</span>
+                      <button
+                        type="button"
+                        onClick={() => setSubView('workspace')}
+                        className="font-semibold underline whitespace-nowrap"
+                      >
+                        Open Smart Workspace
+                      </button>
+                    </div>
+                  )}
 
                   {calcResult.warning && (
                     <div className="rounded-lg border border-amber-200 dark:border-amber-900/60 bg-amber-50/70 dark:bg-amber-950/30 px-3 py-2 text-xs text-amber-800 dark:text-amber-300">
@@ -627,6 +1076,29 @@ export function BusinessSuitePanel({
                       </div>
                     ))}
                   </div>
+
+                  {calcResult.enteredValues.length > 0 && (
+                    <div className="space-y-2 pt-2 border-t border-slate-100 dark:border-slate-800">
+                      <p className="text-xs font-semibold text-slate-900 dark:text-white">
+                        Input Values
+                      </p>
+                      <div className="grid grid-cols-2 sm:grid-cols-3 gap-2">
+                        {calcResult.enteredValues.map((item) => (
+                          <div
+                            key={item.label}
+                            className="rounded-lg border border-slate-200 dark:border-slate-800 bg-slate-50/60 dark:bg-slate-950/40 px-3 py-2"
+                          >
+                            <p className="text-[11px] text-slate-500 dark:text-slate-400 truncate">
+                              {item.label}
+                            </p>
+                            <p className="font-mono text-xs font-semibold tabular-nums text-slate-900 dark:text-white mt-0.5">
+                              {item.value}
+                            </p>
+                          </div>
+                        ))}
+                      </div>
+                    </div>
+                  )}
 
                   {calcResult.breakdown.length > 0 && (
                     <div className="space-y-2 pt-2 border-t border-slate-100 dark:border-slate-800">
@@ -679,26 +1151,200 @@ export function BusinessSuitePanel({
       ) : (
         /* SMART WORKSPACE & ADVANCED FINANCIAL REPORTS */
         <div className="space-y-6">
-          {/* Top Workspace Controls & Export Actions */}
+          {/* 0. Calculation Projects Bar (Create, Switch, Rename, Revisit) */}
           <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-5 space-y-4">
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pb-3 border-b border-slate-100 dark:border-slate-800">
+              <div className="flex items-center gap-2 min-w-0">
+                <FolderKanban className="w-4 h-4 text-blue-600 dark:text-blue-400 shrink-0" aria-hidden="true" />
+                <div>
+                  <h3 className="text-sm font-bold text-slate-900 dark:text-white">
+                    Calculation Projects ({projects.length})
+                  </h3>
+                  <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                    Organize saved calculations, compare pricing options, and revisit any previous project.
+                  </p>
+                </div>
+              </div>
+              <div className="flex flex-wrap items-center gap-2 shrink-0">
+                <button
+                  type="button"
+                  onClick={() => setShowNewProjectForm((v) => !v)}
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold rounded-lg bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 text-slate-900 dark:text-white whitespace-nowrap"
+                >
+                  <Plus className="w-3.5 h-3.5" aria-hidden="true" />
+                  <span>New Project</span>
+                </button>
+                {projects.length > 1 && (
+                  <button
+                    type="button"
+                    disabled={workspaceSaving}
+                    onClick={handleDeleteActiveProject}
+                    className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-medium rounded-lg border border-slate-200 dark:border-slate-700 text-rose-600 hover:bg-rose-50 dark:hover:bg-rose-950/30 whitespace-nowrap"
+                  >
+                    <Trash2 className="w-3.5 h-3.5" aria-hidden="true" />
+                    <span>Delete Project</span>
+                  </button>
+                )}
+              </div>
+            </div>
+
+            {/* Project Tabs */}
+            <div className="flex flex-wrap items-center gap-2">
+              {projects.map((proj) => {
+                const isActive = proj.id === activeProject?.id;
+                return (
+                  <button
+                    key={proj.id}
+                    type="button"
+                    aria-pressed={isActive}
+                    onClick={() => handleSelectProject(proj.id)}
+                    className={`px-3 py-1.5 rounded-lg border text-xs font-semibold transition-colors ${
+                      isActive
+                        ? 'bg-blue-600 border-blue-600 text-white'
+                        : 'bg-slate-50 dark:bg-slate-950 border-slate-200 dark:border-slate-800 text-slate-700 dark:text-slate-300 hover:border-blue-500/50'
+                    }`}
+                  >
+                    <span>{proj.name}</span>
+                    <span className={`ml-1.5 font-mono text-[10px] ${isActive ? 'text-blue-100' : 'text-slate-500 dark:text-slate-400'}`}>
+                      {proj.currency}
+                    </span>
+                    <span className={`ml-1 text-[10px] ${isActive ? 'text-blue-100' : 'text-slate-400'}`}>
+                      ({proj.savedCalculations.length})
+                    </span>
+                  </button>
+                );
+              })}
+            </div>
+
+            {showNewProjectForm && (
+              <form
+                onSubmit={handleCreateProject}
+                className="flex flex-col sm:flex-row items-stretch sm:items-center gap-2 pt-2 border-t border-slate-100 dark:border-slate-800"
+              >
+                <input
+                  type="text"
+                  value={newProjectName}
+                  onChange={(e) => setNewProjectName(e.target.value)}
+                  placeholder="Enter new project name (e.g. Q2 Product Expansion)..."
+                  maxLength={80}
+                  required
+                  className="flex-1 h-9 px-3 text-xs bg-white dark:bg-slate-950 border border-slate-200 dark:border-slate-700 rounded-lg text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-blue-600"
+                />
+                <select
+                  aria-label="New project currency"
+                  value={newProjectCurrency}
+                  onChange={(e) =>
+                    setNewProjectCurrency(e.target.value === 'USD' ? 'USD' : 'NGN')
+                  }
+                  className="h-9 px-2.5 text-xs font-semibold bg-white dark:bg-slate-950 border border-slate-200 dark:border-slate-700 rounded-lg text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-blue-600"
+                >
+                  <option value="NGN">NGN (₦)</option>
+                  <option value="USD">USD ($)</option>
+                </select>
+                <div className="flex items-center gap-2">
+                  <button
+                    type="submit"
+                    disabled={workspaceSaving}
+                    className="px-3.5 h-9 text-xs font-semibold rounded-lg bg-blue-600 hover:bg-blue-700 text-white whitespace-nowrap"
+                  >
+                    Create Project
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setShowNewProjectForm(false)}
+                    className="px-3 h-9 text-xs font-medium rounded-lg border border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300"
+                  >
+                    Cancel
+                  </button>
+                </div>
+              </form>
+            )}
+
+            {/* Project Settings, Reporting Period & Export Actions */}
             <div className="flex flex-col lg:flex-row lg:items-end justify-between gap-4">
-              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 flex-1">
+              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-3 flex-1">
                 <div className="space-y-1">
                   <label
-                    htmlFor="ws-business-name"
+                    htmlFor="ws-project-name"
                     className="block text-xs font-medium text-slate-700 dark:text-slate-300"
                   >
-                    Business Workspace Name
+                    Project Name
                   </label>
                   <input
-                    id="ws-business-name"
+                    id="ws-project-name"
                     type="text"
-                    value={workspace.businessName}
+                    value={activeProject?.name ?? ''}
                     onChange={(e) =>
-                      setWorkspace((prev) => ({ ...prev, businessName: e.target.value }))
+                      setWorkspace((prev) =>
+                        updateActiveProject(
+                          (proj) => ({ ...proj, name: e.target.value, businessName: e.target.value || proj.businessName }),
+                          prev
+                        )
+                      )
                     }
                     className="w-full h-10 px-3 text-xs font-medium bg-white dark:bg-slate-950 border border-slate-200 dark:border-slate-700 rounded-lg text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-blue-600"
                   />
+                </div>
+                <div className="space-y-1">
+                  <label
+                    htmlFor="ws-project-currency"
+                    className="block text-xs font-medium text-slate-700 dark:text-slate-300"
+                  >
+                    Project Currency
+                  </label>
+                  <select
+                    id="ws-project-currency"
+                    value={workspaceCurrency}
+                    onChange={(e) => {
+                      const nextCurrency: SupportedCurrency =
+                        e.target.value === 'USD' ? 'USD' : 'NGN';
+                      setWorkspace((prev) =>
+                        updateActiveProject(
+                          (proj) => ({ ...proj, currency: nextCurrency }),
+                          prev
+                        )
+                      );
+                    }}
+                    className="w-full h-10 px-3 text-xs font-semibold bg-white dark:bg-slate-950 border border-slate-200 dark:border-slate-700 rounded-lg text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-blue-600"
+                  >
+                    <option value="NGN">NGN (₦)</option>
+                    <option value="USD">USD ($)</option>
+                  </select>
+                </div>
+                <div className="space-y-1">
+                  <label
+                    htmlFor="ws-reporting-period"
+                    className="block text-xs font-medium text-slate-700 dark:text-slate-300"
+                  >
+                    Reporting Period
+                  </label>
+                  <select
+                    id="ws-reporting-period"
+                    value={analytics.reportingPeriod}
+                    onChange={(e) => {
+                      const nextPeriod = e.target.value as ReportingPeriodId;
+                      const meta = getReportingPeriodMeta(nextPeriod);
+                      setWorkspace((prev) =>
+                        updateActiveProject(
+                          (proj) => ({
+                            ...proj,
+                            reportingPeriod: nextPeriod,
+                            reportingPeriodLabel:
+                              nextPeriod === 'custom'
+                                ? proj.reportingPeriodLabel || 'Custom Reporting Period'
+                                : meta.label,
+                          }),
+                          prev
+                        )
+                      );
+                    }}
+                    className="w-full h-10 px-3 text-xs font-medium bg-white dark:bg-slate-950 border border-slate-200 dark:border-slate-700 rounded-lg text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-blue-600"
+                  >
+                    <option value="monthly">Monthly (1 Month)</option>
+                    <option value="quarterly">Quarterly (3 Months)</option>
+                    <option value="annual">Annual (12 Months)</option>
+                    <option value="custom">Custom Period</option>
+                  </select>
                 </div>
                 <div className="space-y-1">
                   <label
@@ -713,10 +1359,15 @@ export function BusinessSuitePanel({
                     min="0"
                     value={workspace.monthlyFixedOverhead}
                     onChange={(e) =>
-                      setWorkspace((prev) => ({
-                        ...prev,
-                        monthlyFixedOverhead: Math.max(0, Number(e.target.value) || 0),
-                      }))
+                      setWorkspace((prev) =>
+                        updateActiveProject(
+                          (proj) => ({
+                            ...proj,
+                            monthlyFixedOverhead: Math.max(0, Number(e.target.value) || 0),
+                          }),
+                          prev
+                        )
+                      )
                     }
                     className="w-full h-10 px-3 text-xs font-mono tabular-nums bg-white dark:bg-slate-950 border border-slate-200 dark:border-slate-700 rounded-lg text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-blue-600"
                   />
@@ -736,10 +1387,15 @@ export function BusinessSuitePanel({
                     step="0.5"
                     value={workspace.taxRatePct}
                     onChange={(e) =>
-                      setWorkspace((prev) => ({
-                        ...prev,
-                        taxRatePct: Math.min(100, Math.max(0, Number(e.target.value) || 0)),
-                      }))
+                      setWorkspace((prev) =>
+                        updateActiveProject(
+                          (proj) => ({
+                            ...proj,
+                            taxRatePct: Math.min(100, Math.max(0, Number(e.target.value) || 0)),
+                          }),
+                          prev
+                        )
+                      )
                     }
                     className="w-full h-10 px-3 text-xs font-mono tabular-nums bg-white dark:bg-slate-950 border border-slate-200 dark:border-slate-700 rounded-lg text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-blue-600"
                   />
@@ -762,8 +1418,9 @@ export function BusinessSuitePanel({
                     downloadBusinessWorkspacePdfReport({
                       workspace,
                       analytics,
-                      currency,
+                      currency: workspaceCurrency,
                       accountEmail: authUser?.email,
+                      projectName: activeProject?.name,
                     })
                   }
                   className="inline-flex items-center gap-1.5 px-3.5 py-2.5 text-xs font-semibold rounded-lg bg-slate-900 dark:bg-white hover:bg-slate-800 dark:hover:bg-slate-100 text-white dark:text-slate-900 whitespace-nowrap"
@@ -777,7 +1434,7 @@ export function BusinessSuitePanel({
                     downloadBusinessWorkspaceCsv({
                       workspace,
                       analytics,
-                      currency,
+                      currency: workspaceCurrency,
                     })
                   }
                   className="inline-flex items-center gap-1.5 px-3 py-2.5 text-xs font-medium rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 hover:bg-slate-50 dark:hover:bg-slate-800 text-slate-700 dark:text-slate-200 whitespace-nowrap"
@@ -796,6 +1453,36 @@ export function BusinessSuitePanel({
                 </button>
               </div>
             </div>
+            <p className="text-[11px] text-slate-500 dark:text-slate-400">
+              Project Currency sets the unit label for this project only — NGN (₦) and USD ($) values are never auto-converted or summed together.
+            </p>
+
+            {analytics.reportingPeriod === 'custom' && (
+              <div className="max-w-sm space-y-1">
+                <label
+                  htmlFor="ws-custom-period-label"
+                  className="block text-xs font-medium text-slate-700 dark:text-slate-300"
+                >
+                  Custom Reporting Period Label
+                </label>
+                <input
+                  id="ws-custom-period-label"
+                  type="text"
+                  value={activeProject?.reportingPeriodLabel ?? ''}
+                  onChange={(e) =>
+                    setWorkspace((prev) =>
+                      updateActiveProject(
+                        (proj) => ({ ...proj, reportingPeriodLabel: e.target.value }),
+                        prev
+                      )
+                    )
+                  }
+                  placeholder="e.g. Jan – Feb 2026"
+                  maxLength={60}
+                  className="w-full h-9 px-3 text-xs bg-white dark:bg-slate-950 border border-slate-200 dark:border-slate-700 rounded-lg text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-blue-600"
+                />
+              </div>
+            )}
 
             {workspaceNotice && (
               <p
@@ -811,48 +1498,293 @@ export function BusinessSuitePanel({
             )}
           </div>
 
-          {/* 1. Revenue, Expense & Profit Summary */}
-          <div className="grid grid-cols-2 lg:grid-cols-4 gap-4">
-            {[
-              {
-                label: 'Total Monthly Revenue',
-                value: money(analytics.summary.totalMonthlyRevenue),
-                sub: `${analytics.summary.totalUnitsSold.toLocaleString('en-US')} total units`,
-              },
-              {
-                label: 'Total Monthly Expenses',
-                value: money(analytics.summary.totalMonthlyExpenses),
-                sub: `COGS ${money(analytics.summary.totalMonthlyCogs)} + Overhead ${money(analytics.summary.totalMonthlyOverhead)}`,
-              },
-              {
-                label: 'Gross Profit & Margin',
-                value: money(analytics.summary.grossProfit),
-                sub: `${formatToolPercent(analytics.summary.grossMarginPct)} gross margin`,
-              },
-              {
-                label: 'Net Profit After Tax',
-                value: money(analytics.summary.netProfitAfterTax),
-                sub: `${formatToolPercent(analytics.summary.netMarginPct)} net margin`,
-              },
-            ].map((kpi) => (
-              <div
-                key={kpi.label}
-                className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-4 space-y-1"
-              >
-                <p className="text-[11px] font-medium text-slate-500 dark:text-slate-400">
-                  {kpi.label}
-                </p>
-                <p className="font-mono text-xl font-bold tabular-nums text-slate-900 dark:text-white">
-                  {kpi.value}
-                </p>
-                <p className="text-[11px] text-slate-500 dark:text-slate-400 truncate">
-                  {kpi.sub}
-                </p>
+          {/* 1. Financial Report Summary for Selected Reporting Period */}
+          <div className="space-y-3">
+            <div className="flex flex-wrap items-center justify-between gap-2 px-1">
+              <div className="inline-flex items-center gap-1.5 text-xs font-semibold text-slate-700 dark:text-slate-200">
+                <Calendar className="w-3.5 h-3.5 text-blue-600 dark:text-blue-400" aria-hidden="true" />
+                <span>Financial Report · {analytics.reportingPeriodLabel}</span>
               </div>
-            ))}
+              <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                Generated from your manually entered figures and saved Numera calculations (no external bank link).
+              </p>
+            </div>
+
+            <div className="grid grid-cols-2 lg:grid-cols-4 gap-4">
+              {[
+                {
+                  label: `Revenue (${analytics.reportingPeriodLabel})`,
+                  value: money(analytics.summary.periodRevenue),
+                  sub: `${(analytics.summary.totalUnitsSold * analytics.periodMultiplier).toLocaleString('en-US')} projected units`,
+                },
+                {
+                  label: `Expenses (${analytics.reportingPeriodLabel})`,
+                  value: money(analytics.summary.periodExpenses),
+                  sub: `COGS ${money(analytics.summary.totalMonthlyCogs * analytics.periodMultiplier)} + Overhead ${money(analytics.summary.totalMonthlyOverhead * analytics.periodMultiplier)}`,
+                },
+                {
+                  label: 'Gross Profit & Margin',
+                  value: money(analytics.summary.periodGrossProfit),
+                  sub: `${formatToolPercent(analytics.summary.grossMarginPct)} gross margin`,
+                },
+                {
+                  label: 'Net Profit After Tax',
+                  value: money(analytics.summary.periodNetProfitAfterTax),
+                  sub: `${formatToolPercent(analytics.summary.netMarginPct)} net margin`,
+                },
+              ].map((kpi) => (
+                <div
+                  key={kpi.label}
+                  className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-4 space-y-1"
+                >
+                  <p className="text-[11px] font-medium text-slate-500 dark:text-slate-400 truncate">
+                    {kpi.label}
+                  </p>
+                  <p className="font-mono text-xl font-bold tabular-nums text-slate-900 dark:text-white">
+                    {kpi.value}
+                  </p>
+                  <p className="text-[11px] text-slate-500 dark:text-slate-400 truncate">
+                    {kpi.sub}
+                  </p>
+                </div>
+              ))}
+            </div>
           </div>
 
-          {/* 2. Product Performance Comparisons & Profit Margin Analysis */}
+          {/* 2. Saved Calculations in Active Project (Edit Inputs & Recalculate) */}
+          <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl overflow-hidden">
+            <div className="px-5 py-4 border-b border-slate-100 dark:border-slate-800 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+              <div>
+                <h3 className="text-sm font-bold text-slate-900 dark:text-white">
+                  Saved Calculations in &ldquo;{activeProject?.name ?? 'Project'}&rdquo; ({savedCalculations.length})
+                </h3>
+                <p className="text-xs text-slate-500 dark:text-slate-400">
+                  Organize Business calculations inside this project, edit saved inputs, and recalculate updated results anytime.
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setShowAddProjectCalc((v) => !v)}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold rounded-lg bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 text-slate-900 dark:text-white whitespace-nowrap shrink-0"
+              >
+                <Plus className="w-3.5 h-3.5" aria-hidden="true" />
+                <span>Add Calculation to Project</span>
+              </button>
+            </div>
+
+            {showAddProjectCalc && (
+              <form
+                onSubmit={handleAddCalculationToProject}
+                className="px-5 py-3.5 bg-slate-50/70 dark:bg-slate-950/60 border-b border-slate-100 dark:border-slate-800 flex flex-col sm:flex-row items-stretch sm:items-center gap-2.5"
+              >
+                <select
+                  aria-label="Calculator type"
+                  value={addProjectCalcToolId}
+                  onChange={(e) => setAddProjectCalcToolId(e.target.value as BusinessToolId)}
+                  className="h-9 px-3 text-xs font-medium bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-lg text-slate-900 dark:text-white"
+                >
+                  {BUSINESS_TOOL_META.map((tool) => (
+                    <option key={tool.id} value={tool.id}>
+                      {tool.title}
+                    </option>
+                  ))}
+                </select>
+                <input
+                  type="text"
+                  value={addProjectCalcName}
+                  onChange={(e) => setAddProjectCalcName(e.target.value)}
+                  placeholder="Optional custom label (e.g. April Pricing Run)..."
+                  maxLength={80}
+                  className="flex-1 h-9 px-3 text-xs bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-lg text-slate-900 dark:text-white"
+                />
+                <div className="flex items-center gap-2">
+                  <button
+                    type="submit"
+                    disabled={isRecalculatingSaved}
+                    className="px-3.5 h-9 text-xs font-semibold rounded-lg bg-blue-600 hover:bg-blue-700 text-white whitespace-nowrap disabled:opacity-60"
+                  >
+                    {isRecalculatingSaved ? 'Adding...' : 'Add & Customize'}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setShowAddProjectCalc(false)}
+                    className="px-3 h-9 text-xs font-medium rounded-lg border border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300"
+                  >
+                    Cancel
+                  </button>
+                </div>
+              </form>
+            )}
+
+            <div className="p-4 sm:p-5 space-y-3">
+              {mixedSavedCalculations.length > 0 && (
+                <div
+                  role="alert"
+                  className="rounded-lg border border-amber-200 dark:border-amber-900/60 bg-amber-50/70 dark:bg-amber-950/30 px-3.5 py-2.5 text-xs text-amber-800 dark:text-amber-300"
+                >
+                  {mixedSavedCalculations.length} saved calculation{mixedSavedCalculations.length === 1 ? '' : 's'} use a different currency than this project ({workspaceCurrency}). Cross-currency saved items are kept separate in their original currency and are never summed into project totals or auto-converted.
+                </div>
+              )}
+
+              {savedCalculations.length === 0 ? (
+                <p className="text-xs text-slate-500 dark:text-slate-400 text-center py-4">
+                  No saved calculations in this project yet. Click &ldquo;Add Calculation to Project&rdquo; above or use &ldquo;Save to Project&rdquo; from any Business Calculator.
+                </p>
+              ) : (
+                <div className="space-y-3">
+                  {savedCalculations.map((item) => {
+                    const isEditing = editingCalcId === item.id;
+                    const toolFields = isBusinessToolId(item.toolId)
+                      ? BUSINESS_FIELDS[item.toolId]
+                      : null;
+                    const itemCurrencyDiffers = item.currency !== workspaceCurrency;
+
+                    return (
+                      <div
+                        key={item.id}
+                        className="rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50/60 dark:bg-slate-950/50 p-4 space-y-3"
+                      >
+                        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+                          <div className="space-y-0.5 min-w-0">
+                            <div className="flex flex-wrap items-center gap-2">
+                              <span className="text-xs font-bold text-slate-900 dark:text-white">
+                                {item.name}
+                              </span>
+                              <span className="px-2 py-0.5 text-[10px] font-medium rounded bg-blue-50 dark:bg-blue-950/60 text-blue-700 dark:text-blue-300">
+                                {item.toolId.replaceAll('_', ' ')}
+                              </span>
+                              <span
+                                className={`px-2 py-0.5 font-mono text-[10px] font-semibold rounded ${
+                                  itemCurrencyDiffers
+                                    ? 'bg-amber-100 dark:bg-amber-900/50 text-amber-800 dark:text-amber-300'
+                                    : 'bg-slate-200/80 dark:bg-slate-800 text-slate-700 dark:text-slate-300'
+                                }`}
+                              >
+                                {item.currency} ({item.currency === 'NGN' ? '₦' : '$'})
+                              </span>
+                            </div>
+                            <p className="text-xs text-slate-600 dark:text-slate-300">
+                              {item.summary}
+                            </p>
+                            {item.note && (
+                              <p className="text-[11px] text-slate-500 dark:text-slate-400 italic">
+                                Note: {item.note}
+                              </p>
+                            )}
+                          </div>
+
+                          <div className="flex items-center gap-2 shrink-0">
+                            <div className="text-right mr-2">
+                              <p className="text-[10px] text-slate-500 dark:text-slate-400">
+                                {item.primaryMetricLabel}
+                              </p>
+                              <p className="font-mono text-sm font-bold text-slate-900 dark:text-white tabular-nums">
+                                {item.primaryMetricValue}
+                              </p>
+                            </div>
+                            <button
+                              type="button"
+                              onClick={() =>
+                                isEditing
+                                  ? setEditingCalcId(null)
+                                  : handleStartEditSavedCalc(item)
+                              }
+                              className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-medium rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-200 hover:border-blue-500"
+                            >
+                              <Edit3 className="w-3 h-3" aria-hidden="true" />
+                              <span>{isEditing ? 'Close' : 'Edit Inputs'}</span>
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => handleRemoveSavedCalc(item.id)}
+                              aria-label={`Remove ${item.name}`}
+                              className="p-1.5 text-slate-400 hover:text-rose-600 rounded"
+                            >
+                              <Trash2 className="w-3.5 h-3.5" aria-hidden="true" />
+                            </button>
+                          </div>
+                        </div>
+
+                        {isEditing && (
+                          <div className="pt-3 border-t border-slate-200 dark:border-slate-800 space-y-3">
+                            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                              <div className="space-y-1">
+                                <label className="block text-[11px] font-medium text-slate-600 dark:text-slate-400">
+                                  Calculation Name
+                                </label>
+                                <input
+                                  type="text"
+                                  value={editingCalcName}
+                                  onChange={(e) => setEditingCalcName(e.target.value)}
+                                  className="w-full h-9 px-2.5 text-xs bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-lg"
+                                />
+                              </div>
+                              <div className="space-y-1">
+                                <label className="block text-[11px] font-medium text-slate-600 dark:text-slate-400">
+                                  Project Note (Optional)
+                                </label>
+                                <input
+                                  type="text"
+                                  value={editingCalcNote}
+                                  onChange={(e) => setEditingCalcNote(e.target.value)}
+                                  placeholder="Add assumption or context..."
+                                  className="w-full h-9 px-2.5 text-xs bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-lg"
+                                />
+                              </div>
+                            </div>
+
+                            <div className="grid grid-cols-2 sm:grid-cols-3 gap-2.5">
+                              {(toolFields
+                                ? toolFields.map((f) => ({
+                                    key: f.key,
+                                    label:
+                                      f.unit === 'currency'
+                                        ? `${f.label} (${item.currency === 'NGN' ? '₦' : '$'})`
+                                        : f.label,
+                                  }))
+                                : Object.keys(editingCalcInputs).map((k) => ({ key: k, label: k }))
+                              ).map((field) => (
+                                <div key={field.key} className="space-y-1">
+                                  <label className="block text-[11px] font-medium text-slate-600 dark:text-slate-400 truncate">
+                                    {field.label}
+                                  </label>
+                                  <input
+                                    type="text"
+                                    value={editingCalcInputs[field.key] ?? ''}
+                                    onChange={(e) =>
+                                      setEditingCalcInputs((prev) => ({
+                                        ...prev,
+                                        [field.key]: e.target.value,
+                                      }))
+                                    }
+                                    className="w-full h-9 px-2.5 text-xs font-mono tabular-nums bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-lg"
+                                  />
+                                </div>
+                              ))}
+                            </div>
+
+                            <div className="flex items-center justify-end gap-2">
+                              <button
+                                type="button"
+                                disabled={isRecalculatingSaved}
+                                onClick={() => handleRecalculateSavedCalc(item)}
+                                className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold rounded-lg bg-blue-600 hover:bg-blue-700 text-white disabled:opacity-60"
+                              >
+                                <RefreshCw className="w-3.5 h-3.5" aria-hidden="true" />
+                                <span>{isRecalculatingSaved ? 'Recalculating...' : 'Recalculate & Save'}</span>
+                              </button>
+                            </div>
+                          </div>
+                        )}
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
+            </div>
+          </div>
+
+          {/* 3. Product Performance Comparisons & Profit Margin Analysis */}
           <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl overflow-hidden">
             <div className="px-5 py-4 border-b border-slate-100 dark:border-slate-800 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
               <div>
@@ -998,7 +1930,147 @@ export function BusinessSuitePanel({
             </div>
           </div>
 
-          {/* 3. What-If Scenario Comparisons */}
+          {/* 4. Direct Price-Option What-If Comparisons (Option A / B / C) */}
+          <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl overflow-hidden">
+            <div className="px-5 py-4 border-b border-slate-100 dark:border-slate-800 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+              <div>
+                <h3 className="text-sm font-bold text-slate-900 dark:text-white">
+                  Price Option What-If Comparisons
+                </h3>
+                <p className="text-xs text-slate-500 dark:text-slate-400">
+                  Compare candidate selling prices side-by-side (e.g., Option A, B, C). Results recalculate automatically when inputs change.
+                  {analytics.bestPriceOption ? ` Highest net profit: ${analytics.bestPriceOption}.` : ''}
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={addPriceOption}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold rounded-lg bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 text-slate-900 dark:text-white whitespace-nowrap shrink-0"
+              >
+                <Plus className="w-3.5 h-3.5" aria-hidden="true" />
+                <span>Add Price Option</span>
+              </button>
+            </div>
+
+            <div className="overflow-x-auto">
+              <table className="w-full text-left border-collapse text-xs">
+                <thead>
+                  <tr className="border-b border-slate-100 dark:border-slate-800 text-slate-500 dark:text-slate-400">
+                    <th className="py-2.5 px-4 font-medium">Option</th>
+                    <th className="py-2.5 px-3 font-medium">Selling Price</th>
+                    <th className="py-2.5 px-3 font-medium">Unit Cost</th>
+                    <th className="py-2.5 px-3 font-medium">Units</th>
+                    <th className="py-2.5 px-3 font-medium">Fixed Overhead</th>
+                    <th className="py-2.5 px-3 font-medium text-right">Revenue</th>
+                    <th className="py-2.5 px-3 font-medium text-right">Expenses</th>
+                    <th className="py-2.5 px-4 font-medium text-right">Net Profit</th>
+                    <th className="py-2.5 px-2"></th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
+                  {analytics.priceOptionComparisons.map((opt) => {
+                    const isBest = analytics.bestPriceOption === opt.label;
+                    return (
+                      <tr
+                        key={opt.id}
+                        className={isBest ? 'bg-blue-50/40 dark:bg-blue-950/20' : 'hover:bg-slate-50/70 dark:hover:bg-slate-800/30'}
+                      >
+                        <td className="py-2.5 px-4 min-w-[125px]">
+                          <input
+                            type="text"
+                            aria-label={`Option name ${opt.label}`}
+                            value={opt.label}
+                            onChange={(e) => updatePriceOption(opt.id, { label: e.target.value })}
+                            className="w-full px-2 py-1 text-xs font-semibold bg-white dark:bg-slate-950 border border-slate-200 dark:border-slate-700 rounded"
+                          />
+                        </td>
+                        <td className="py-2.5 px-3 min-w-[100px]">
+                          <input
+                            type="number"
+                            min="0"
+                            aria-label={`Selling price for ${opt.label}`}
+                            value={opt.sellingPrice}
+                            onChange={(e) =>
+                              updatePriceOption(opt.id, {
+                                sellingPrice: Math.max(0, Number(e.target.value) || 0),
+                              })
+                            }
+                            className="w-full px-2 py-1 text-xs font-mono tabular-nums bg-white dark:bg-slate-950 border border-slate-200 dark:border-slate-700 rounded"
+                          />
+                        </td>
+                        <td className="py-2.5 px-3 min-w-[95px]">
+                          <input
+                            type="number"
+                            min="0"
+                            aria-label={`Unit cost for ${opt.label}`}
+                            value={opt.unitCost}
+                            onChange={(e) =>
+                              updatePriceOption(opt.id, {
+                                unitCost: Math.max(0, Number(e.target.value) || 0),
+                              })
+                            }
+                            className="w-full px-2 py-1 text-xs font-mono tabular-nums bg-white dark:bg-slate-950 border border-slate-200 dark:border-slate-700 rounded"
+                          />
+                        </td>
+                        <td className="py-2.5 px-3 min-w-[80px]">
+                          <input
+                            type="number"
+                            min="0"
+                            aria-label={`Expected units for ${opt.label}`}
+                            value={opt.expectedUnits}
+                            onChange={(e) =>
+                              updatePriceOption(opt.id, {
+                                expectedUnits: Math.max(0, Number(e.target.value) || 0),
+                              })
+                            }
+                            className="w-full px-2 py-1 text-xs font-mono tabular-nums bg-white dark:bg-slate-950 border border-slate-200 dark:border-slate-700 rounded"
+                          />
+                        </td>
+                        <td className="py-2.5 px-3 min-w-[100px]">
+                          <input
+                            type="number"
+                            min="0"
+                            aria-label={`Fixed overhead for ${opt.label}`}
+                            value={opt.fixedOverhead}
+                            onChange={(e) =>
+                              updatePriceOption(opt.id, {
+                                fixedOverhead: Math.max(0, Number(e.target.value) || 0),
+                              })
+                            }
+                            className="w-full px-2 py-1 text-xs font-mono tabular-nums bg-white dark:bg-slate-950 border border-slate-200 dark:border-slate-700 rounded"
+                          />
+                        </td>
+                        <td className="py-2.5 px-3 text-right font-mono tabular-nums whitespace-nowrap">
+                          {money(opt.revenue)}
+                        </td>
+                        <td className="py-2.5 px-3 text-right font-mono tabular-nums whitespace-nowrap">
+                          {money(opt.totalExpenses)}
+                        </td>
+                        <td className="py-2.5 px-4 text-right font-mono font-semibold tabular-nums whitespace-nowrap text-slate-900 dark:text-white">
+                          {money(opt.netProfitAfterTax)}
+                          <span className="block text-[10px] font-normal text-slate-400">
+                            {formatToolPercent(opt.netMarginPct)} margin
+                          </span>
+                        </td>
+                        <td className="py-2.5 px-2 text-right">
+                          <button
+                            type="button"
+                            onClick={() => removePriceOption(opt.id)}
+                            aria-label={`Remove ${opt.label}`}
+                            className="p-1 text-slate-400 hover:text-rose-600 rounded"
+                          >
+                            <Trash2 className="w-3.5 h-3.5" aria-hidden="true" />
+                          </button>
+                        </td>
+                      </tr>
+                    );
+                  })}
+                </tbody>
+              </table>
+            </div>
+          </div>
+
+          {/* 5. Portfolio What-If Scenario Comparisons */}
           <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl overflow-hidden">
             <div className="px-5 py-4 border-b border-slate-100 dark:border-slate-800 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
               <div>

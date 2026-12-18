@@ -6,20 +6,22 @@ import {
   Briefcase,
   Calculator,
   Check,
-  Clock,
-  GraduationCap,
+  FileDown,
   History,
   LineChart,
-  PieChart,
   Ruler,
   Scale,
   Search,
   Thermometer,
-  UserCheck,
 } from 'lucide-react';
-import type { AuthUser } from '../utils/paystackClient';
+import { useI18n } from '../contexts/LanguageContext';
+import type { ToolKey } from '../utils/i18n';
+import type { AuthUser, RuntimePublicConfig } from '../utils/paystackClient';
 import {
-  PLANS,
+  FREE_HISTORY_LIMIT,
+  getConfiguredPlanPriceLabel,
+  type DisplaySubscriptionInfo,
+  type HistoryItem,
   type PaidPlanId,
   type PlanId,
   type SupportedCurrency,
@@ -30,6 +32,8 @@ import type {
 } from '../utils/financialTools';
 import type { ConversionCategory } from '../utils/unitConverter';
 import { CurrencySwitcher } from './CurrencySwitcher';
+import { ExpiredSubscriptionBanner } from './ExpiredSubscriptionBanner';
+import heroVisual from '../assets/images/numera_hero_visual_1797630986941.jpg';
 
 export interface CalculatorLaunchTarget {
   workspaceSection?: 'calculator' | 'financial' | 'business';
@@ -47,7 +51,12 @@ export interface CalculatorLaunchTarget {
 interface HomeViewProps {
   currency: SupportedCurrency;
   currentPlan: PlanId;
+  subscriptionInfo?: DisplaySubscriptionInfo;
+  isRenewing?: boolean;
   authUser: AuthUser | null;
+  runtimeConfig?: RuntimePublicConfig | null;
+  savedCalculations?: HistoryItem[];
+  totalSavedCount?: number;
   onCurrencyChange: (currency: SupportedCurrency) => void;
   onLaunchCalculator: (target?: CalculatorLaunchTarget) => void;
   onOpenPlans: () => void;
@@ -56,137 +65,122 @@ interface HomeViewProps {
   onSelectPaidPlan: (planId: PaidPlanId) => void;
 }
 
-interface SearchableTool {
-  id: string;
-  title: string;
-  category: string;
-  description: string;
+interface SearchableToolConfig {
+  id: ToolKey;
   keywords: string[];
-  badge?: string;
   target: CalculatorLaunchTarget;
 }
 
-const SEARCHABLE_TOOLS: SearchableTool[] = [
+const SEARCHABLE_TOOLS: SearchableToolConfig[] = [
   {
     id: 'standard',
-    title: 'Standard Calculator',
-    category: 'Math',
-    description: 'Fast everyday arithmetic, percentages, parentheses, and live preview.',
-    keywords: ['basic', 'arithmetic', 'add', 'subtract', 'multiply', 'divide', 'percent', 'math'],
+    keywords: ['basic', 'arithmetic', 'add', 'subtract', 'multiply', 'divide', 'percent', 'math', 'standard'],
     target: { workspaceSection: 'calculator', panelMode: 'calculator', scientific: false },
   },
   {
     id: 'scientific',
-    title: 'Scientific Calculator',
-    category: 'Scientific',
-    description: 'Trigonometry (sin, cos, tan), logarithms (log, ln), exponents, and DEG/RAD.',
-    keywords: ['sin', 'cos', 'tan', 'log', 'ln', 'sqrt', 'pi', 'exponent', 'trig', 'algebra'],
-    badge: 'Pro & Business',
+    keywords: ['sin', 'cos', 'tan', 'log', 'ln', 'sqrt', 'pi', 'exponent', 'trig', 'algebra', 'scientific'],
     target: { workspaceSection: 'calculator', panelMode: 'calculator', scientific: true },
   },
   {
     id: 'graph',
-    title: 'Function Grapher',
-    category: 'Graphing',
-    description: 'Plot f(x) equations interactively with zoom, pan, and coordinate tracing.',
-    keywords: ['plot', 'graph', 'function', 'curve', 'parabola', 'f(x)', 'chart', 'statistics'],
-    badge: 'Pro & Business',
-    target: { workspaceSection: 'calculator', panelMode: 'calculator', scientific: true, graphOpen: true, graphExpression: 'sin(x)' },
+    keywords: ['plot', 'graph', 'function', 'curve', 'parabola', 'f(x)', 'chart'],
+    target: {
+      workspaceSection: 'calculator',
+      panelMode: 'calculator',
+      scientific: true,
+      graphOpen: true,
+      graphExpression: 'sin(x)',
+    },
   },
   {
     id: 'length',
-    title: 'Length Converter',
-    category: 'Units',
-    description: 'Convert millimeters, centimeters, meters, kilometers, inches, feet, yards, and miles.',
     keywords: ['meter', 'feet', 'inch', 'mile', 'km', 'cm', 'mm', 'yard', 'distance', 'units', 'length'],
     target: { workspaceSection: 'calculator', panelMode: 'convert', convCategory: 'length' },
   },
   {
     id: 'weight',
-    title: 'Weight & Mass Converter',
-    category: 'Weight',
-    description: 'Convert milligrams, grams, kilograms, metric tons, ounces, pounds, and stones.',
     keywords: ['kg', 'kilogram', 'pound', 'lb', 'ounce', 'oz', 'gram', 'stone', 'mass', 'weight'],
     target: { workspaceSection: 'calculator', panelMode: 'convert', convCategory: 'weight' },
   },
   {
     id: 'temperature',
-    title: 'Temperature Converter',
-    category: 'Temperature',
-    description: 'Convert Celsius (°C), Fahrenheit (°F), and Kelvin (K) with live formulas.',
-    keywords: ['celsius', 'fahrenheit', 'kelvin', 'temp', 'weather', 'heat', 'temperature'],
+    keywords: ['celsius', 'fahrenheit', 'kelvin', 'temp', 'heat', 'temperature'],
     target: { workspaceSection: 'calculator', panelMode: 'convert', convCategory: 'temperature' },
   },
   {
     id: 'compound_interest',
-    title: 'Compound Interest Calculator',
-    category: 'Financial · Pro',
-    description: 'Project compound balance, effective APY, and recurring deposit growth.',
     keywords: ['compound', 'interest', 'apy', 'savings', 'finance', 'deposit'],
-    badge: 'Pro & Business',
     target: { workspaceSection: 'financial', financialToolId: 'compound_interest' },
   },
   {
     id: 'investment_return',
-    title: 'Investment Return Calculator',
-    category: 'Financial · Pro',
-    description: 'Calculate total ROI, portfolio projection, and inflation-adjusted value.',
     keywords: ['investment', 'roi', 'return', 'portfolio', 'inflation', 'finance'],
-    badge: 'Pro & Business',
     target: { workspaceSection: 'financial', financialToolId: 'investment_return' },
   },
   {
     id: 'advanced_loan',
-    title: 'Advanced Loan Calculator',
-    category: 'Financial · Pro',
-    description: 'Monthly repayments, total interest, and extra-payment payoff savings.',
     keywords: ['loan', 'mortgage', 'emi', 'repayment', 'interest', 'debt'],
-    badge: 'Pro & Business',
     target: { workspaceSection: 'financial', financialToolId: 'advanced_loan' },
   },
   {
     id: 'savings_goal',
-    title: 'Savings Goal Calculator',
-    category: 'Financial · Pro',
-    description: 'Compute monthly deposits needed to reach your savings target.',
     keywords: ['savings', 'goal', 'target', 'monthly', 'budget'],
-    badge: 'Pro & Business',
     target: { workspaceSection: 'financial', financialToolId: 'savings_goal' },
   },
   {
-    id: 'profit_margin_markup',
-    title: 'Profit Margin & Markup Calculator',
-    category: 'Financial · Pro',
-    description: 'Calculate gross margin %, markup %, and profit per unit.',
-    keywords: ['margin', 'markup', 'gross', 'profit', 'cost', 'price'],
-    badge: 'Pro & Business',
-    target: { workspaceSection: 'financial', financialToolId: 'profit_margin_markup' },
+    id: 'profit_margin',
+    keywords: ['margin', 'gross margin', 'net margin', 'profit', 'cost', 'revenue'],
+    target: { workspaceSection: 'financial', financialToolId: 'profit_margin' },
+  },
+  {
+    id: 'markup',
+    keywords: ['markup', 'cost', 'price', 'multiplier', 'margin'],
+    target: { workspaceSection: 'financial', financialToolId: 'markup' },
   },
   {
     id: 'break_even',
-    title: 'Break-Even Calculator',
-    category: 'Financial · Pro',
-    description: 'Find exact break-even unit volume and revenue threshold.',
     keywords: ['break-even', 'breakeven', 'fixed cost', 'units', 'contribution'],
-    badge: 'Pro & Business',
     target: { workspaceSection: 'financial', financialToolId: 'break_even' },
   },
   {
     id: 'business_profit',
-    title: 'Business Profit & P&L Suite',
-    category: 'Business Suite',
-    description: 'Business profit, product pricing, P&L, expenses, sales revenue & discount calculators.',
-    keywords: ['business', 'profit', 'pricing', 'p&l', 'expenses', 'revenue', 'discount'],
-    badge: 'Business',
+    keywords: ['business', 'profit', 'ebit', 'net margin', 'cogs'],
     target: { workspaceSection: 'business', businessSubView: 'calculators', businessToolId: 'business_profit' },
   },
   {
+    id: 'product_pricing',
+    keywords: ['product pricing', 'price', 'landed cost', 'fee', 'margin'],
+    target: { workspaceSection: 'business', businessSubView: 'calculators', businessToolId: 'product_pricing' },
+  },
+  {
+    id: 'profit_and_loss',
+    keywords: ['profit and loss', 'p&l', 'income statement', 'ebitda', 'net income'],
+    target: { workspaceSection: 'business', businessSubView: 'calculators', businessToolId: 'profit_and_loss' },
+  },
+  {
+    id: 'business_expenses',
+    keywords: ['expenses', 'payroll', 'rent', 'burn rate', 'overhead', 'spend'],
+    target: { workspaceSection: 'business', businessSubView: 'calculators', businessToolId: 'business_expenses' },
+  },
+  {
+    id: 'sales_revenue',
+    keywords: ['sales', 'revenue', 'units sold', 'vat', 'returns'],
+    target: { workspaceSection: 'business', businessSubView: 'calculators', businessToolId: 'sales_revenue' },
+  },
+  {
+    id: 'business_break_even',
+    keywords: ['business break-even', 'orders', 'overhead', 'target profit'],
+    target: { workspaceSection: 'business', businessSubView: 'calculators', businessToolId: 'business_break_even' },
+  },
+  {
+    id: 'business_discount',
+    keywords: ['discount', 'promo', 'sale price', 'margin check'],
+    target: { workspaceSection: 'business', businessSubView: 'calculators', businessToolId: 'business_discount' },
+  },
+  {
     id: 'smart_workspace',
-    title: 'Smart Workspace & What-If Scenarios',
-    category: 'Business Suite',
-    description: 'Revenue/profit summaries, margin analysis, product comparisons, and PDF/CSV reports.',
-    keywords: ['smart workspace', 'what-if', 'scenario', 'report', 'export', 'pdf', 'csv', 'product comparison'],
-    badge: 'Business',
+    keywords: ['smart workspace', 'projects', 'what-if', 'scenario', 'report', 'export', 'pdf', 'csv'],
     target: { workspaceSection: 'business', businessSubView: 'workspace' },
   },
 ];
@@ -194,7 +188,12 @@ const SEARCHABLE_TOOLS: SearchableTool[] = [
 export function HomeView({
   currency,
   currentPlan,
+  subscriptionInfo,
+  isRenewing = false,
   authUser,
+  runtimeConfig,
+  savedCalculations = [],
+  totalSavedCount = 0,
   onCurrencyChange,
   onLaunchCalculator,
   onOpenPlans,
@@ -202,23 +201,49 @@ export function HomeView({
   onOpenAuth,
   onSelectPaidPlan,
 }: HomeViewProps) {
+  const { t, fmt } = useI18n();
   const [searchQuery, setSearchQuery] = useState('');
   const [searchFocused, setSearchFocused] = useState(false);
+
+  const displayName = authUser
+    ? authUser.fullName?.trim() || authUser.email.split('@')[0]
+    : '';
+  const recentSaved = authUser ? savedCalculations.slice(0, 4) : [];
+  const isPaidExpired = Boolean(subscriptionInfo?.isPaidExpired && subscriptionInfo.expiredPlan);
+  const currentPlanName =
+    isPaidExpired && subscriptionInfo?.expiredPlan
+      ? fmt(t.dashboard.expiredPlanBadge, {
+          plan: t.plans[subscriptionInfo.expiredPlan].name,
+        })
+      : t.plans[currentPlan].name;
+  const savedSummaryLabel =
+    currentPlan === 'free'
+      ? isPaidExpired
+        ? fmt(t.calculator.savedCountMany, { count: totalSavedCount })
+        : fmt(t.calculator.savedCountOf, {
+            count: totalSavedCount,
+            limit: FREE_HISTORY_LIMIT,
+          })
+      : t.home.unlimitedSavedHint;
 
   const trimmedQuery = searchQuery.trim().toLowerCase();
   const isExpressionQuery =
     trimmedQuery.length > 0 && /^[\d+\-*/().%\s^×÷−π]+$/.test(trimmedQuery);
 
   const matchedTools = useMemo(() => {
-    if (!trimmedQuery) return SEARCHABLE_TOOLS.slice(0, 5);
-    return SEARCHABLE_TOOLS.filter(
+    const localized = SEARCHABLE_TOOLS.map((tool) => ({
+      ...tool,
+      ...t.tools[tool.id],
+    }));
+    if (!trimmedQuery) return localized.slice(0, 6);
+    return localized.filter(
       (tool) =>
         tool.title.toLowerCase().includes(trimmedQuery) ||
         tool.category.toLowerCase().includes(trimmedQuery) ||
         tool.description.toLowerCase().includes(trimmedQuery) ||
         tool.keywords.some((kw) => kw.includes(trimmedQuery))
     );
-  }, [trimmedQuery]);
+  }, [trimmedQuery, t.tools]);
 
   const handleSearchSubmit = (e: FormEvent) => {
     e.preventDefault();
@@ -244,59 +269,57 @@ export function HomeView({
     }
   };
 
-  const floatingCategoryNodes: {
+  // Direct hero quick-launch links tied to real implemented Numera tools
+  const heroQuickLinks: {
+    id: string;
     label: string;
-    positionClass: string;
-    icon: typeof Calculator;
     target: CalculatorLaunchTarget;
   }[] = [
     {
-      label: 'Math',
-      positionClass: 'left-[5%] top-[16%]',
-      icon: Calculator,
-      target: { panelMode: 'calculator', scientific: false },
+      id: 'math',
+      label: t.home.catLabels.math,
+      target: { workspaceSection: 'calculator', panelMode: 'calculator', scientific: false },
     },
     {
-      label: 'Weight',
-      positionClass: 'left-[27%] top-[10%]',
-      icon: Scale,
-      target: { panelMode: 'convert', convCategory: 'weight' },
+      id: 'scientific',
+      label: t.home.catLabels.scientific,
+      target: { workspaceSection: 'calculator', panelMode: 'calculator', scientific: true },
     },
     {
-      label: 'Time',
-      positionClass: 'left-[3.5%] top-[49%]',
-      icon: Clock,
-      target: { panelMode: 'calculator', scientific: false, expression: '24×7' },
+      id: 'graphing',
+      label: t.home.catLabels.graphing,
+      target: {
+        workspaceSection: 'calculator',
+        panelMode: 'calculator',
+        scientific: true,
+        graphOpen: true,
+        graphExpression: 'sin(x)',
+      },
     },
     {
-      label: 'Finance',
-      positionClass: 'left-[14%] bottom-[16%]',
-      icon: BadgeDollarSign,
+      id: 'finance',
+      label: t.home.catLabels.finance,
       target: { workspaceSection: 'financial', financialToolId: 'compound_interest' },
     },
     {
-      label: 'Statistics',
-      positionClass: 'right-[9%] top-[10%]',
-      icon: PieChart,
-      target: { panelMode: 'calculator', scientific: true, graphOpen: true, graphExpression: 'x^2' },
+      id: 'business',
+      label: t.home.catLabels.business,
+      target: { workspaceSection: 'business', businessSubView: 'workspace' },
     },
     {
-      label: 'Units',
-      positionClass: 'right-[4%] top-[45%]',
-      icon: Ruler,
-      target: { panelMode: 'convert', convCategory: 'length' },
+      id: 'length',
+      label: t.home.catLabels.length,
+      target: { workspaceSection: 'calculator', panelMode: 'convert', convCategory: 'length' },
     },
     {
-      label: 'Scientific',
-      positionClass: 'right-[14%] bottom-[22%]',
-      icon: Atom,
-      target: { panelMode: 'calculator', scientific: true },
+      id: 'weight',
+      label: t.home.catLabels.weight,
+      target: { workspaceSection: 'calculator', panelMode: 'convert', convCategory: 'weight' },
     },
     {
-      label: 'Temperature',
-      positionClass: 'right-[27%] bottom-[8%]',
-      icon: Thermometer,
-      target: { panelMode: 'convert', convCategory: 'temperature' },
+      id: 'temperature',
+      label: t.home.catLabels.temperature,
+      target: { workspaceSection: 'calculator', panelMode: 'convert', convCategory: 'temperature' },
     },
   ];
 
@@ -304,172 +327,325 @@ export function HomeView({
 
   return (
     <div className="w-full min-w-0">
-      {/* HERO SECTION — Exact composition adapted to Numera's slate + cobalt palette */}
-      <section className="relative overflow-hidden bg-gradient-to-br from-[#0F172A] via-[#1E3A8A] to-[#2563EB] text-white">
-        {/* Subtle ambient glowing orbs matching reference composition */}
+      {/* HERO SECTION */}
+      <section className="relative overflow-hidden bg-[#0B1120] border-b border-slate-800/80 text-white">
         <div
           aria-hidden="true"
-          className="pointer-events-none absolute -top-24 -left-24 w-80 h-80 rounded-full bg-blue-500/15 blur-3xl"
-        />
-        <div
-          aria-hidden="true"
-          className="pointer-events-none hidden sm:block absolute top-1/3 right-[12%] w-10 h-10 rounded-full bg-blue-400/20"
-        />
-        <div
-          aria-hidden="true"
-          className="pointer-events-none hidden sm:block absolute bottom-[18%] left-[18%] w-3.5 h-3.5 rounded-full bg-blue-300/25"
-        />
-        <div
-          aria-hidden="true"
-          className="pointer-events-none absolute -bottom-28 right-0 w-96 h-96 rounded-full bg-blue-400/15 blur-3xl"
+          className="pointer-events-none absolute inset-0 bg-[radial-gradient(ellipse_60%_50%_at_78%_50%,rgba(37,99,235,0.14),transparent_70%)]"
         />
 
-        {/* Floating Perimeter Category Shortcuts (Desktop lg+) */}
-        <div className="hidden lg:block">
-          {floatingCategoryNodes.map((item) => {
-            const Icon = item.icon;
-            return (
-              <button
-                key={item.label}
-                type="button"
-                onClick={() => onLaunchCalculator(item.target)}
-                className={`absolute ${item.positionClass} z-10 flex flex-col items-center gap-1.5 text-white/80 hover:text-white transition-transform hover:scale-105 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white rounded-lg p-1.5`}
-              >
-                <Icon className="w-6 h-6 stroke-[1.75]" aria-hidden="true" />
-                <span className="text-[11px] font-medium tracking-tight">{item.label}</span>
-              </button>
-            );
-          })}
-        </div>
+        <div className="relative z-10 max-w-[1160px] mx-auto px-4 sm:px-8 py-12 sm:py-16 lg:py-20">
+          <div className="grid grid-cols-1 lg:grid-cols-12 gap-10 lg:gap-12 items-stretch">
+            {/* Editorial Copy, Search & Actions */}
+            <div className="lg:col-span-7 flex flex-col justify-center text-start min-w-0">
+              {authUser ? (
+                <div className="flex flex-wrap items-center gap-x-2 gap-y-1 text-xs font-semibold text-slate-300 mb-4">
+                  <span>{fmt(t.home.welcomeBack, { name: displayName })}</span>
+                  <span aria-hidden="true" className="text-slate-600">·</span>
+                  <span className={isPaidExpired ? 'text-amber-300' : 'text-blue-300'}>
+                    {fmt(t.home.currentPlanBadge, { plan: currentPlanName })}
+                  </span>
+                </div>
+              ) : (
+                <p className="text-xs font-semibold tracking-wide text-blue-300 mb-4">
+                  {t.hero.eyebrow}
+                </p>
+              )}
 
-        {/* Center Hero Content */}
-        <div className="relative z-20 max-w-4xl mx-auto px-4 sm:px-8 py-16 sm:py-24 lg:py-28 text-center">
-          <div className="inline-flex items-center px-4 py-1.5 rounded-full bg-white/10 border border-white/15 text-xs font-medium text-blue-100 backdrop-blur-xs mb-6">
-            Discover the future of calculations
-          </div>
+              <h1 className="font-display text-[clamp(2.25rem,4.2vw,3.5rem)] font-bold tracking-tight text-white leading-[1.06] text-balance">
+                {t.hero.titleLine1}
+                <br />
+                <span className="text-slate-300">{t.hero.titleLine2}</span>
+              </h1>
 
-          <h1 className="font-display text-4xl sm:text-5xl lg:text-[3.5rem] font-extrabold tracking-tight text-white leading-[1.08] text-balance">
-            One Platform,
-            <br />
-            Infinite Calculations
-          </h1>
+              <p className="mt-5 text-sm sm:text-base text-slate-300/90 max-w-xl leading-relaxed">
+                {t.hero.description}
+              </p>
 
-          <p className="mt-5 text-sm sm:text-base text-blue-100/90 max-w-xl mx-auto leading-relaxed">
-            Discover the power of Numera — your go-to calculation platform for students,
-            professionals, business owners, and everyday users. From simple math to
-            scientific graphing and unit conversions, we&apos;ve got you covered.
-          </p>
-
-          {/* Search Bar */}
-          <div className="mt-8 max-w-xl mx-auto relative">
-            <form onSubmit={handleSearchSubmit} className="relative">
-              <label htmlFor="home-calculator-search" className="sr-only">
-                Search a calculator or enter an expression
-              </label>
-              <input
-                id="home-calculator-search"
-                type="text"
-                value={searchQuery}
-                onFocus={() => setSearchFocused(true)}
-                onBlur={() => {
-                  window.setTimeout(() => setSearchFocused(false), 160);
-                }}
-                onChange={(e) => {
-                  setSearchQuery(e.target.value);
-                  setSearchFocused(true);
-                }}
-                placeholder="Search a calculator or type an expression..."
-                autoComplete="off"
-                className="w-full h-12 sm:h-13 rounded-full bg-white text-slate-900 placeholder:text-slate-400 pl-6 pr-14 text-sm sm:text-base shadow-xl focus:outline-none focus:ring-4 focus:ring-blue-300/40"
-              />
-              <button
-                type="submit"
-                aria-label="Search calculators"
-                className="absolute right-2 top-1/2 -translate-y-1/2 w-9 h-9 rounded-full inline-flex items-center justify-center text-slate-500 hover:text-blue-600 hover:bg-slate-100 transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-600"
-              >
-                <Search className="w-4 h-4" aria-hidden="true" />
-              </button>
-            </form>
-
-            {searchFocused && (matchedTools.length > 0 || isExpressionQuery) && (
-              <div
-                role="listbox"
-                aria-label="Calculator suggestions"
-                className="absolute left-0 right-0 mt-2 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-2xl shadow-2xl overflow-hidden text-left z-30"
-              >
-                {isExpressionQuery && (
-                  <button
-                    type="button"
-                    onMouseDown={(e) => {
-                      e.preventDefault();
-                      onLaunchCalculator({
-                        panelMode: 'calculator',
-                        expression: searchQuery.trim(),
-                      });
+              {/* Search Bar */}
+              <div className="mt-7 max-w-xl relative">
+                <form onSubmit={handleSearchSubmit} className="relative">
+                  <label htmlFor="home-calculator-search" className="sr-only">
+                    {t.hero.searchAriaLabel}
+                  </label>
+                  <input
+                    id="home-calculator-search"
+                    type="text"
+                    value={searchQuery}
+                    onFocus={() => setSearchFocused(true)}
+                    onBlur={() => {
+                      window.setTimeout(() => setSearchFocused(false), 180);
                     }}
-                    className="w-full px-4 py-3 flex items-center justify-between gap-3 hover:bg-slate-50 dark:hover:bg-slate-800 border-b border-slate-100 dark:border-slate-800 transition-colors"
+                    onChange={(e) => {
+                      setSearchQuery(e.target.value);
+                      setSearchFocused(true);
+                    }}
+                    placeholder={t.hero.searchPlaceholder}
+                    autoComplete="off"
+                    className="w-full h-12 sm:h-[52px] rounded-xl bg-white text-slate-900 placeholder:text-slate-400 ps-4 pe-14 text-sm sm:text-[15px] border border-white/15 shadow-lg shadow-black/25 focus:outline-none focus:ring-4 focus:ring-blue-500/35"
+                  />
+                  <button
+                    type="submit"
+                    aria-label={t.hero.searchSubmitLabel}
+                    className="absolute end-1.5 top-1/2 -translate-y-1/2 w-9 h-9 rounded-lg bg-blue-600 hover:bg-blue-700 inline-flex items-center justify-center text-white transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-400"
                   >
-                    <div className="min-w-0">
-                      <p className="text-xs font-semibold text-blue-600 dark:text-blue-400">
-                        Open expression in Calculator
-                      </p>
-                      <p className="text-sm font-mono text-slate-900 dark:text-white truncate">
-                        {searchQuery.trim()}
-                      </p>
-                    </div>
-                    <ArrowRight className="w-4 h-4 text-slate-400 shrink-0" aria-hidden="true" />
+                    <Search className="w-4 h-4" aria-hidden="true" />
                   </button>
-                )}
+                </form>
 
-                {matchedTools.map((tool) => (
-                  <button
-                    key={tool.id}
-                    type="button"
-                    onMouseDown={(e) => {
-                      e.preventDefault();
-                      onLaunchCalculator(tool.target);
-                    }}
-                    className="w-full px-4 py-2.5 flex items-center justify-between gap-3 hover:bg-slate-50 dark:hover:bg-slate-800 transition-colors"
+                {searchFocused && (
+                  <div
+                    role="listbox"
+                    aria-label={t.hero.suggestionsAriaLabel}
+                    className="absolute inset-x-0 mt-2 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-xl shadow-2xl overflow-hidden text-start z-30 max-h-80 overflow-y-auto"
                   >
-                    <div className="min-w-0">
-                      <div className="flex items-center gap-2">
-                        <span className="text-sm font-semibold text-slate-900 dark:text-white">
-                          {tool.title}
-                        </span>
-                        <span className="text-[11px] text-slate-500 dark:text-slate-400">
-                          {tool.category}
-                        </span>
+                    {isExpressionQuery && (
+                      <button
+                        type="button"
+                        onMouseDown={(e) => {
+                          e.preventDefault();
+                          onLaunchCalculator({
+                            panelMode: 'calculator',
+                            expression: searchQuery.trim(),
+                          });
+                        }}
+                        className="w-full px-4 py-3 flex items-center justify-between gap-3 hover:bg-slate-50 dark:hover:bg-slate-800 border-b border-slate-100 dark:border-slate-800 transition-colors"
+                      >
+                        <div className="min-w-0">
+                          <p className="text-xs font-semibold text-blue-600 dark:text-blue-400">
+                            {t.hero.openExpression}
+                          </p>
+                          <p dir="ltr" className="text-sm font-mono text-slate-900 dark:text-white truncate">
+                            {searchQuery.trim()}
+                          </p>
+                        </div>
+                        <ArrowRight className="w-4 h-4 text-slate-400 shrink-0 rtl:rotate-180" aria-hidden="true" />
+                      </button>
+                    )}
+
+                    {matchedTools.length === 0 && !isExpressionQuery ? (
+                      <div className="px-4 py-3 text-xs text-slate-500 dark:text-slate-400">
+                        {t.hero.noSearchMatches}
                       </div>
-                      <p className="text-xs text-slate-500 dark:text-slate-400 truncate">
-                        {tool.description}
-                      </p>
-                    </div>
-                    <ArrowRight className="w-4 h-4 text-slate-400 shrink-0" aria-hidden="true" />
+                    ) : (
+                      matchedTools.map((tool) => (
+                        <button
+                          key={tool.id}
+                          type="button"
+                          onMouseDown={(e) => {
+                            e.preventDefault();
+                            onLaunchCalculator(tool.target);
+                          }}
+                          className="w-full px-4 py-2.5 flex items-center justify-between gap-3 hover:bg-slate-50 dark:hover:bg-slate-800 transition-colors"
+                        >
+                          <div className="min-w-0">
+                            <div className="flex items-center gap-2">
+                              <span className="text-sm font-semibold text-slate-900 dark:text-white">
+                                {tool.title}
+                              </span>
+                              <span className="text-[11px] text-slate-500 dark:text-slate-400">
+                                {tool.category}
+                              </span>
+                            </div>
+                            <p className="text-xs text-slate-500 dark:text-slate-400 truncate">
+                              {tool.description}
+                            </p>
+                          </div>
+                          <ArrowRight className="w-4 h-4 text-slate-400 shrink-0 rtl:rotate-180" aria-hidden="true" />
+                        </button>
+                      ))
+                    )}
+                  </div>
+                )}
+              </div>
+
+              {/* Primary & Secondary Actions */}
+              <div className="mt-5 flex flex-wrap items-center gap-3">
+                <button
+                  type="button"
+                  onClick={() => scrollToSection('popular-calculators')}
+                  className="px-5 py-2.5 rounded-lg bg-blue-600 hover:bg-blue-500 text-white text-sm font-semibold transition-colors whitespace-nowrap focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-400 focus-visible:ring-offset-2 focus-visible:ring-offset-[#0B1120]"
+                >
+                  {t.hero.exploreCalculators}
+                </button>
+                {authUser ? (
+                  <button
+                    type="button"
+                    onClick={onOpenDashboard}
+                    className="px-5 py-2.5 rounded-lg bg-slate-900/90 hover:bg-slate-800 text-slate-100 border border-slate-700 text-sm font-semibold transition-colors whitespace-nowrap focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white focus-visible:ring-offset-2 focus-visible:ring-offset-[#0B1120]"
+                  >
+                    {t.home.myDashboard}
+                  </button>
+                ) : (
+                  <>
+                    <button
+                      type="button"
+                      onClick={() => onOpenAuth('login')}
+                      className="px-5 py-2.5 rounded-lg bg-slate-900/90 hover:bg-slate-800 text-slate-100 border border-slate-700 text-sm font-semibold transition-colors whitespace-nowrap focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white focus-visible:ring-offset-2 focus-visible:ring-offset-[#0B1120]"
+                    >
+                      {t.home.visitorSignInCta}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => onOpenAuth('register')}
+                      className="px-2 py-2 text-sm font-medium text-slate-300 hover:text-white transition-colors whitespace-nowrap underline-offset-4 hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-400 rounded"
+                    >
+                      {t.hero.createAccount}
+                    </button>
+                  </>
+                )}
+              </div>
+
+              {/* Clean Inline Tool Shortcuts */}
+              <div className="mt-8 pt-5 border-t border-slate-800/90 flex flex-wrap items-center gap-x-5 gap-y-2 max-w-xl">
+                {heroQuickLinks.map((item) => (
+                  <button
+                    key={item.id}
+                    type="button"
+                    onClick={() => onLaunchCalculator(item.target)}
+                    className="text-xs font-medium text-slate-400 hover:text-white transition-colors whitespace-nowrap focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-400 rounded"
+                  >
+                    {item.label}
                   </button>
                 ))}
               </div>
-            )}
-          </div>
+            </div>
 
-          {/* Dual Centered Pill Action Buttons matching reference */}
-          <div className="mt-6 flex flex-wrap items-center justify-center gap-3">
-            <button
-              type="button"
-              onClick={() => scrollToSection('popular-calculators')}
-              className="px-6 py-2.5 rounded-full bg-white/15 hover:bg-white/25 text-white border border-white/20 text-sm font-semibold transition-colors whitespace-nowrap focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white"
-            >
-              Popular Calculators
-            </button>
-            <button
-              type="button"
-              onClick={() => onLaunchCalculator({ panelMode: 'calculator' })}
-              className="px-6 py-2.5 rounded-full bg-white hover:bg-blue-50 text-blue-700 text-sm font-semibold shadow-sm transition-colors whitespace-nowrap focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white"
-            >
-              All Calculators
-            </button>
+            {/* Architectural Precision Hero Visual */}
+            <div className="lg:col-span-5 flex min-w-0">
+              <div className="relative w-full min-h-[240px] sm:min-h-[300px] lg:min-h-full aspect-[4/3] lg:aspect-auto rounded-2xl overflow-hidden border border-white/10 bg-gradient-to-br from-slate-900 via-[#0F172A] to-blue-950/60 shadow-2xl shadow-black/40">
+                <img
+                  src={heroVisual}
+                  alt="Precision optical glass prisms, dark brushed aluminum drafting scales, and a smoked-glass geometric grid on slate"
+                  referrerPolicy="no-referrer"
+                  className="absolute inset-0 w-full h-full object-cover object-center"
+                />
+                <div
+                  aria-hidden="true"
+                  className="pointer-events-none absolute inset-0 bg-gradient-to-t from-[#0B1120]/55 via-transparent to-[#0B1120]/10"
+                />
+              </div>
+            </div>
           </div>
         </div>
       </section>
+
+      {/* SIGNED-IN QUICK ACCESS: Saved Calculations, Current Plan, My Dashboard */}
+      {authUser && (
+        <section
+          aria-label={t.home.quickAccessTitle}
+          className="border-b border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900"
+        >
+          <div className="max-w-[1160px] mx-auto px-4 sm:px-8 py-6 space-y-4">
+            {isPaidExpired && subscriptionInfo?.expiredPlan && (
+              <ExpiredSubscriptionBanner
+                expiredPlan={subscriptionInfo.expiredPlan}
+                expiredAt={subscriptionInfo.expiredAt}
+                statusLabelOverride={
+                  subscriptionInfo.status === 'cancelled'
+                    ? t.dashboard.cancelled
+                    : t.dashboard.expired
+                }
+                isRenewing={isRenewing}
+                onRenew={(planId) => onSelectPaidPlan(planId)}
+                onChooseAnotherPlan={onOpenPlans}
+                compact
+              />
+            )}
+
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+              <div className="space-y-0.5 text-start">
+                <div className="flex flex-wrap items-center gap-2">
+                  <h2 className="text-base font-bold text-slate-900 dark:text-white">
+                    {fmt(t.home.welcomeBack, { name: displayName })}
+                  </h2>
+                  <span
+                    className={`text-xs font-semibold ${
+                      isPaidExpired
+                        ? 'text-amber-700 dark:text-amber-300'
+                        : 'text-blue-600 dark:text-blue-400'
+                    }`}
+                  >
+                    · {fmt(t.home.currentPlanBadge, { plan: currentPlanName })}
+                  </span>
+                </div>
+                <p className="text-xs text-slate-600 dark:text-slate-400">
+                  {t.home.quickAccessSubtitle}
+                </p>
+              </div>
+              <div className="flex flex-wrap items-center gap-2 shrink-0">
+                <button
+                  type="button"
+                  onClick={() => onLaunchCalculator({ panelMode: 'calculator' })}
+                  className="px-3.5 py-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 hover:bg-slate-100 dark:hover:bg-slate-700 text-xs font-semibold text-slate-900 dark:text-white whitespace-nowrap transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-600"
+                >
+                  {t.home.openHistory}
+                </button>
+                <button
+                  type="button"
+                  onClick={onOpenDashboard}
+                  className="px-3.5 py-2 rounded-lg bg-blue-600 hover:bg-blue-700 text-xs font-semibold text-white whitespace-nowrap transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-600"
+                >
+                  {t.home.myDashboard}
+                </button>
+              </div>
+            </div>
+
+            <div className="space-y-2 text-start">
+              <div className="flex items-center justify-between gap-2 text-xs">
+                <span className="font-semibold text-slate-700 dark:text-slate-300 inline-flex items-center gap-1.5">
+                  <History className="w-3.5 h-3.5 text-blue-600 dark:text-blue-400" aria-hidden="true" />
+                  <span>{t.home.savedCalculationsTitle}</span>
+                </span>
+                <span className="text-slate-500 dark:text-slate-400 tabular-nums">
+                  {savedSummaryLabel}
+                </span>
+              </div>
+
+              {recentSaved.length === 0 ? (
+                <div className="rounded-lg border border-dashed border-slate-200 dark:border-slate-800 bg-[#F6F7F9] dark:bg-slate-950 px-4 py-3 text-xs text-slate-500 dark:text-slate-400">
+                  {t.home.savedCalculationsEmpty}
+                </div>
+              ) : (
+                <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
+                  {recentSaved.map((item) => (
+                    <button
+                      key={item.id}
+                      type="button"
+                      onClick={() =>
+                        onLaunchCalculator({
+                          workspaceSection: 'calculator',
+                          panelMode: 'calculator',
+                          expression: item.expression,
+                        })
+                      }
+                      className="rounded-lg border border-slate-200 dark:border-slate-800 bg-[#F6F7F9] dark:bg-slate-950 hover:border-blue-500 dark:hover:border-blue-500 px-3.5 py-2.5 text-start transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-600"
+                    >
+                      <div
+                        dir="ltr"
+                        className="font-mono text-xs text-slate-600 dark:text-slate-300 truncate text-start"
+                      >
+                        {item.expression}
+                      </div>
+                      <div className="mt-1 flex items-center justify-between gap-2">
+                        <span
+                          dir="ltr"
+                          className="font-mono text-sm font-bold tabular-nums text-slate-900 dark:text-white truncate"
+                        >
+                          = {item.result}
+                        </span>
+                        <span className="text-[11px] text-slate-400 dark:text-slate-500 shrink-0 tabular-nums">
+                          {item.timestamp}
+                        </span>
+                      </div>
+                    </button>
+                  ))}
+                </div>
+              )}
+            </div>
+          </div>
+        </section>
+      )}
 
       {/* POPULAR CALCULATORS */}
       <section
@@ -479,13 +655,13 @@ export function HomeView({
         <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-4 mb-8">
           <div>
             <p className="text-xs font-semibold text-blue-600 dark:text-blue-400">
-              Ready to use right away
+              {t.home.popularEyebrow}
             </p>
             <h2 className="mt-1 text-2xl sm:text-3xl font-bold tracking-tight text-slate-900 dark:text-white">
-              Popular Calculators
+              {t.home.popularTitle}
             </h2>
             <p className="mt-1.5 text-sm text-slate-600 dark:text-slate-400 max-w-xl">
-              Jump directly into the calculation workspace pre-configured for the task you need.
+              {t.home.popularSubtitle}
             </p>
           </div>
           <button
@@ -493,38 +669,32 @@ export function HomeView({
             onClick={() => onLaunchCalculator({ panelMode: 'calculator' })}
             className="inline-flex items-center gap-1.5 text-sm font-semibold text-blue-600 dark:text-blue-400 hover:text-blue-700 dark:hover:text-blue-300 whitespace-nowrap shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-600 rounded"
           >
-            <span>Open Workspace</span>
-            <ArrowRight className="w-4 h-4" aria-hidden="true" />
+            <span>{t.home.openWorkspace}</span>
+            <ArrowRight className="w-4 h-4 rtl:rotate-180" aria-hidden="true" />
           </button>
         </div>
 
         <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-5">
           {[
             {
-              title: 'Standard Calculator',
-              meta: 'Included on Free',
-              description:
-                'Keyboard and keypad arithmetic with operator precedence, percentages, and instant live preview.',
+              key: 'standard' as ToolKey,
+              meta: t.home.includedFree,
               icon: Calculator,
-              cta: 'Launch Standard',
+              cta: t.home.toolCtas.standard,
               target: { panelMode: 'calculator', scientific: false } as CalculatorLaunchTarget,
             },
             {
-              title: 'Scientific Calculator',
-              meta: 'Pro & Business',
-              description:
-                'Trigonometry (sin, cos, tan), logarithms (log, ln), square roots, powers, π, e, and DEG/RAD switching.',
+              key: 'scientific' as ToolKey,
+              meta: t.home.proAndBusiness,
               icon: Atom,
-              cta: 'Open Scientific',
+              cta: t.home.toolCtas.scientific,
               target: { panelMode: 'calculator', scientific: true } as CalculatorLaunchTarget,
             },
             {
-              title: 'Function Grapher',
-              meta: 'Pro & Business',
-              description:
-                'Interactive f(x) curve plotting with asymptote handling, zoom controls, pan, and trace inspection.',
+              key: 'graph' as ToolKey,
+              meta: t.home.proAndBusiness,
               icon: LineChart,
-              cta: 'Launch Grapher',
+              cta: t.home.toolCtas.graph,
               target: {
                 panelMode: 'calculator',
                 scientific: true,
@@ -533,30 +703,24 @@ export function HomeView({
               } as CalculatorLaunchTarget,
             },
             {
-              title: 'Length Converter',
-              meta: 'All Plans · Free',
-              description:
-                'Convert meters, feet, inches, centimeters, millimeters, yards, kilometers, and miles simultaneously.',
+              key: 'length' as ToolKey,
+              meta: t.home.allPlansFree,
               icon: Ruler,
-              cta: 'Convert Length',
+              cta: t.home.toolCtas.length,
               target: { panelMode: 'convert', convCategory: 'length' } as CalculatorLaunchTarget,
             },
             {
-              title: 'Weight & Mass Converter',
-              meta: 'All Plans · Free',
-              description:
-                'Switch cleanly between kilograms, pounds, ounces, grams, milligrams, metric tons, and stones.',
+              key: 'weight' as ToolKey,
+              meta: t.home.allPlansFree,
               icon: Scale,
-              cta: 'Convert Weight',
+              cta: t.home.toolCtas.weight,
               target: { panelMode: 'convert', convCategory: 'weight' } as CalculatorLaunchTarget,
             },
             {
-              title: 'Temperature Converter',
-              meta: 'All Plans · Free',
-              description:
-                'Convert Celsius (°C), Fahrenheit (°F), and Kelvin (K) with live conversion formulas shown.',
+              key: 'temperature' as ToolKey,
+              meta: t.home.allPlansFree,
               icon: Thermometer,
-              cta: 'Convert Temperature',
+              cta: t.home.toolCtas.temperature,
               target: {
                 panelMode: 'convert',
                 convCategory: 'temperature',
@@ -564,12 +728,13 @@ export function HomeView({
             },
           ].map((item) => {
             const Icon = item.icon;
+            const copy = t.tools[item.key];
             return (
               <button
-                key={item.title}
+                key={item.key}
                 type="button"
                 onClick={() => onLaunchCalculator(item.target)}
-                className="text-left bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 hover:border-blue-500/60 dark:hover:border-blue-500/60 rounded-xl p-5 flex flex-col justify-between gap-4 transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-600"
+                className="text-start bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 hover:border-blue-500/60 dark:hover:border-blue-500/60 rounded-xl p-5 flex flex-col justify-between gap-4 transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-600"
               >
                 <div className="space-y-3">
                   <div className="flex items-center justify-between gap-3">
@@ -582,17 +747,17 @@ export function HomeView({
                   </div>
                   <div>
                     <h3 className="text-base font-bold text-slate-900 dark:text-white">
-                      {item.title}
+                      {copy.title}
                     </h3>
                     <p className="mt-1 text-xs sm:text-sm text-slate-600 dark:text-slate-400 leading-relaxed">
-                      {item.description}
+                      {copy.description}
                     </p>
                   </div>
                 </div>
 
                 <div className="inline-flex items-center gap-1.5 text-xs font-semibold text-blue-600 dark:text-blue-400">
                   <span>{item.cta}</span>
-                  <ArrowRight className="w-3.5 h-3.5" aria-hidden="true" />
+                  <ArrowRight className="w-3.5 h-3.5 rtl:rotate-180" aria-hidden="true" />
                 </div>
               </button>
             );
@@ -600,7 +765,7 @@ export function HomeView({
         </div>
       </section>
 
-      {/* CALCULATOR CATEGORIES */}
+      {/* CALCULATOR CATEGORIES (Only real implemented Numera categories) */}
       <section
         id="calculator-categories"
         className="border-y border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900"
@@ -608,33 +773,46 @@ export function HomeView({
         <div className="max-w-[1160px] mx-auto px-4 sm:px-8 py-14 sm:py-16">
           <div className="max-w-xl mb-8">
             <p className="text-xs font-semibold text-blue-600 dark:text-blue-400">
-              Organized by workflow
+              {t.home.categoriesEyebrow}
             </p>
             <h2 className="mt-1 text-2xl sm:text-3xl font-bold tracking-tight text-slate-900 dark:text-white">
-              Calculator Categories
+              {t.home.categoriesTitle}
             </h2>
             <p className="mt-1.5 text-sm text-slate-600 dark:text-slate-400">
-              Select a category to open the matching Numera tool or jump straight to your saved records.
+              {t.home.categoriesSubtitle}
             </p>
           </div>
 
           <div className="grid grid-cols-2 sm:grid-cols-4 gap-4">
             {[
               {
-                name: 'Basic Math',
-                detail: 'Arithmetic & %',
+                key: 'math',
+                name: t.home.catLabels.math,
+                detail: t.home.catLabels.mathDetail,
                 icon: Calculator,
-                action: () => onLaunchCalculator({ workspaceSection: 'calculator', panelMode: 'calculator', scientific: false }),
+                action: () =>
+                  onLaunchCalculator({
+                    workspaceSection: 'calculator',
+                    panelMode: 'calculator',
+                    scientific: false,
+                  }),
               },
               {
-                name: 'Scientific',
-                detail: 'Trig & Logs',
+                key: 'scientific',
+                name: t.home.catLabels.scientific,
+                detail: t.home.catLabels.scientificDetail,
                 icon: Atom,
-                action: () => onLaunchCalculator({ workspaceSection: 'calculator', panelMode: 'calculator', scientific: true }),
+                action: () =>
+                  onLaunchCalculator({
+                    workspaceSection: 'calculator',
+                    panelMode: 'calculator',
+                    scientific: true,
+                  }),
               },
               {
-                name: 'Graphing',
-                detail: 'Plot f(x)',
+                key: 'graphing',
+                name: t.home.catLabels.graphing,
+                detail: t.home.catLabels.graphingDetail,
                 icon: LineChart,
                 action: () =>
                   onLaunchCalculator({
@@ -646,8 +824,9 @@ export function HomeView({
                   }),
               },
               {
-                name: 'Financial (Pro)',
-                detail: '6 Finance Tools',
+                key: 'finance',
+                name: t.home.catLabels.finance,
+                detail: t.home.catLabels.financeDetail,
                 icon: BadgeDollarSign,
                 action: () =>
                   onLaunchCalculator({
@@ -656,8 +835,9 @@ export function HomeView({
                   }),
               },
               {
-                name: 'Business Suite',
-                detail: 'Smart Workspace',
+                key: 'business',
+                name: t.home.catLabels.business,
+                detail: t.home.catLabels.businessDetail,
                 icon: Briefcase,
                 action: () =>
                   onLaunchCalculator({
@@ -666,32 +846,49 @@ export function HomeView({
                   }),
               },
               {
-                name: 'Length',
-                detail: '8 Units',
+                key: 'length',
+                name: t.home.catLabels.length,
+                detail: t.home.catLabels.lengthDetail,
                 icon: Ruler,
-                action: () => onLaunchCalculator({ workspaceSection: 'calculator', panelMode: 'convert', convCategory: 'length' }),
+                action: () =>
+                  onLaunchCalculator({
+                    workspaceSection: 'calculator',
+                    panelMode: 'convert',
+                    convCategory: 'length',
+                  }),
               },
               {
-                name: 'Weight',
-                detail: '7 Units',
+                key: 'weight',
+                name: t.home.catLabels.weight,
+                detail: t.home.catLabels.weightDetail,
                 icon: Scale,
-                action: () => onLaunchCalculator({ workspaceSection: 'calculator', panelMode: 'convert', convCategory: 'weight' }),
+                action: () =>
+                  onLaunchCalculator({
+                    workspaceSection: 'calculator',
+                    panelMode: 'convert',
+                    convCategory: 'weight',
+                  }),
               },
               {
-                name: 'Temperature',
-                detail: '°C · °F · K',
+                key: 'temperature',
+                name: t.home.catLabels.temperature,
+                detail: t.home.catLabels.temperatureDetail,
                 icon: Thermometer,
                 action: () =>
-                  onLaunchCalculator({ workspaceSection: 'calculator', panelMode: 'convert', convCategory: 'temperature' }),
+                  onLaunchCalculator({
+                    workspaceSection: 'calculator',
+                    panelMode: 'convert',
+                    convCategory: 'temperature',
+                  }),
               },
             ].map((cat) => {
               const Icon = cat.icon;
               return (
                 <button
-                  key={cat.name}
+                  key={cat.key}
                   type="button"
                   onClick={cat.action}
-                  className="bg-[#F6F7F9] dark:bg-slate-950 border border-slate-200 dark:border-slate-800 hover:border-blue-600 dark:hover:border-blue-500 rounded-xl p-4 flex flex-col items-start gap-2.5 text-left transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-600"
+                  className="bg-[#F6F7F9] dark:bg-slate-950 border border-slate-200 dark:border-slate-800 hover:border-blue-600 dark:hover:border-blue-500 rounded-xl p-4 flex flex-col items-start gap-2.5 text-start transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-600"
                 >
                   <Icon className="w-5 h-5 text-blue-600 dark:text-blue-400" aria-hidden="true" />
                   <div>
@@ -709,19 +906,18 @@ export function HomeView({
         </div>
       </section>
 
-      {/* FEATURES & BENEFITS — BUILT FOR EVERYONE */}
+      {/* WHY USE NUMERA */}
       <section id="features" className="max-w-[1160px] mx-auto px-4 sm:px-8 py-14 sm:py-16">
         <div className="grid grid-cols-1 lg:grid-cols-12 gap-8 lg:gap-10 items-start">
           <div className="lg:col-span-5 space-y-3">
             <p className="text-xs font-semibold text-blue-600 dark:text-blue-400">
-              Built for accuracy and speed
+              {t.home.whyEyebrow}
             </p>
             <h2 className="text-2xl sm:text-3xl font-bold tracking-tight text-slate-900 dark:text-white text-balance">
-              One workspace for students, professionals, and everyday math
+              {t.home.whyTitle}
             </h2>
             <p className="text-sm text-slate-600 dark:text-slate-400 leading-relaxed">
-              Numera keeps standard arithmetic, unit conversions, scientific expressions,
-              function plotting, and saved history in a single clean interface without browser clutter.
+              {t.home.whySubtitle}
             </p>
 
             <div className="pt-2 flex flex-wrap items-center gap-3">
@@ -730,14 +926,14 @@ export function HomeView({
                 onClick={() => onLaunchCalculator({ panelMode: 'calculator' })}
                 className="px-4 py-2.5 rounded-lg bg-blue-600 hover:bg-blue-700 text-white text-sm font-semibold transition-colors whitespace-nowrap focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-600"
               >
-                Try Calculator Free
+                {t.home.tryCalculatorFree}
               </button>
               <button
                 type="button"
                 onClick={authUser ? onOpenDashboard : () => onOpenAuth('register')}
                 className="px-4 py-2.5 rounded-lg bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 hover:bg-slate-50 dark:hover:bg-slate-800 text-slate-900 dark:text-white text-sm font-medium transition-colors whitespace-nowrap focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-600"
               >
-                {authUser ? 'Go to Dashboard' : 'Create Free Account'}
+                {authUser ? t.hero.goToDashboard : t.home.signUpFree}
               </button>
             </div>
           </div>
@@ -745,31 +941,35 @@ export function HomeView({
           <div className="lg:col-span-7 grid grid-cols-1 sm:grid-cols-2 gap-4">
             {[
               {
-                icon: GraduationCap,
-                title: 'For Students & Educators',
-                body: 'Work through algebra, trigonometry, and f(x) graphs with clean DEG/RAD angle controls and step-by-step recall.',
+                key: 'accurate',
+                icon: Calculator,
+                title: t.home.benefits.accurateTitle,
+                body: t.home.benefits.accurateBody,
               },
               {
-                icon: Briefcase,
-                title: 'For Business Owners',
-                body: 'Run quick margin, tax, percentage, and unit calculations without spreadsheets slowing down daily decisions.',
-              },
-              {
+                key: 'history',
                 icon: History,
-                title: 'Saved History & Recall',
-                body: 'Save up to 10 recent records on Free or unlock unlimited saved calculation history on Pro and Business.',
+                title: t.home.benefits.historyTitle,
+                body: t.home.benefits.historyBody,
               },
               {
-                icon: UserCheck,
-                title: 'Simple NGN & USD Billing',
-                body: 'Start on Free or upgrade monthly via Paystack to Pro or Business in Naira (₦) or US Dollars ($).',
+                key: 'suite',
+                icon: Briefcase,
+                title: t.home.benefits.suiteTitle,
+                body: t.home.benefits.suiteBody,
+              },
+              {
+                key: 'reports',
+                icon: FileDown,
+                title: t.home.benefits.reportsTitle,
+                body: t.home.benefits.reportsBody,
               },
             ].map((benefit) => {
               const Icon = benefit.icon;
               return (
                 <div
-                  key={benefit.title}
-                  className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-5 space-y-2"
+                  key={benefit.key}
+                  className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-5 space-y-2 text-start"
                 >
                   <Icon className="w-5 h-5 text-blue-600 dark:text-blue-400" aria-hidden="true" />
                   <h3 className="text-sm font-bold text-slate-900 dark:text-white">
@@ -785,7 +985,7 @@ export function HomeView({
         </div>
       </section>
 
-      {/* PLANS OVERVIEW (Free, Pro, Business — synced directly with PLANS & Paystack) */}
+      {/* PLANS OVERVIEW (Monthly only, server-configured prices) */}
       <section
         id="plans-overview"
         className="border-t border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900"
@@ -794,14 +994,13 @@ export function HomeView({
           <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-4 mb-8">
             <div>
               <p className="text-xs font-semibold text-blue-600 dark:text-blue-400">
-                Transparent monthly pricing
+                {t.home.plansEyebrow}
               </p>
               <h2 className="mt-1 text-2xl sm:text-3xl font-bold tracking-tight text-slate-900 dark:text-white">
-                Plans for every workload
+                {t.home.plansTitle}
               </h2>
               <p className="mt-1.5 text-sm text-slate-600 dark:text-slate-400 max-w-xl">
-                Start on Free, or unlock advanced financial calculators, business tools,
-                ad-free access, and unlimited history with Pro and Business.
+                {t.home.plansSubtitle}
               </p>
             </div>
             <div className="flex items-center gap-3 shrink-0">
@@ -811,53 +1010,72 @@ export function HomeView({
                 onClick={onOpenPlans}
                 className="text-xs sm:text-sm font-semibold text-blue-600 dark:text-blue-400 hover:underline whitespace-nowrap"
               >
-                Compare All Plans
+                {t.plans.compareAllPlans}
               </button>
             </div>
           </div>
 
           <div className="grid grid-cols-1 md:grid-cols-3 gap-6 items-stretch">
             {orderedPlans.map((planId) => {
-              const planDef = PLANS[planId];
-              const priceLabel = planDef.prices[currency].label;
-              const isCurrent = currentPlan === planId;
+              const planCopy = t.plans[planId];
+              const priceLabel = getConfiguredPlanPriceLabel(
+                planId,
+                currency,
+                runtimeConfig?.plans
+              );
+              const isCurrent =
+                authUser !== null && !isPaidExpired && currentPlan === planId;
+              const isExpiredThis =
+                authUser !== null &&
+                isPaidExpired &&
+                subscriptionInfo?.expiredPlan === planId;
               const isFeatured = planId === 'pro';
 
               return (
                 <div
                   key={planId}
-                  className={`rounded-xl p-6 flex flex-col justify-between gap-6 border ${
-                    isFeatured
-                      ? 'bg-[#F6F7F9] dark:bg-slate-950 border-blue-600 dark:border-blue-500'
-                      : 'bg-[#F6F7F9] dark:bg-slate-950 border-slate-200 dark:border-slate-800'
+                  className={`rounded-xl p-6 flex flex-col justify-between gap-6 border text-start ${
+                    isExpiredThis
+                      ? 'bg-[#F6F7F9] dark:bg-slate-950 border-amber-400 dark:border-amber-700'
+                      : isFeatured
+                        ? 'bg-[#F6F7F9] dark:bg-slate-950 border-blue-600 dark:border-blue-500'
+                        : 'bg-[#F6F7F9] dark:bg-slate-950 border-slate-200 dark:border-slate-800'
                   }`}
                 >
                   <div className="space-y-4">
                     <div>
                       <p className="text-xs text-slate-500 dark:text-slate-400">
-                        {planDef.kicker}
+                        {planCopy.kicker}
                       </p>
                       <div className="mt-1 flex items-baseline justify-between gap-2">
                         <h3 className="text-lg font-bold text-slate-900 dark:text-white">
-                          {planDef.name}
+                          {planCopy.name}
                         </h3>
-                        {isFeatured && (
-                          <span className="text-xs font-semibold text-blue-600 dark:text-blue-400">
-                            Most Popular
+                        {isExpiredThis ? (
+                          <span className="text-xs font-semibold text-amber-700 dark:text-amber-300">
+                            {t.dashboard.expired}
                           </span>
+                        ) : (
+                          isFeatured && (
+                            <span className="text-xs font-semibold text-blue-600 dark:text-blue-400">
+                              {t.plans.mostPopular}
+                            </span>
+                          )
                         )}
                       </div>
                     </div>
 
                     <div className="flex items-baseline gap-1 tabular-nums">
-                      <span className="text-3xl font-extrabold text-slate-900 dark:text-white">
+                      <span dir="ltr" className="text-3xl font-extrabold text-slate-900 dark:text-white">
                         {priceLabel}
                       </span>
-                      <span className="text-xs text-slate-500 dark:text-slate-400">/ month</span>
+                      <span className="text-xs text-slate-500 dark:text-slate-400">
+                        {t.plans.perMonth}
+                      </span>
                     </div>
 
                     <ul className="space-y-2.5 text-xs sm:text-sm text-slate-700 dark:text-slate-300">
-                      {planDef.summaryFeatures(currency, priceLabel).map((feat) => (
+                      {planCopy.benefits.map((feat) => (
                         <li key={feat} className="flex items-start gap-2">
                           <Check
                             className="w-4 h-4 text-blue-600 dark:text-blue-400 shrink-0 mt-0.5"
@@ -875,7 +1093,7 @@ export function HomeView({
                       onClick={() => onLaunchCalculator({ panelMode: 'calculator' })}
                       className="w-full py-2.5 px-4 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 hover:bg-slate-50 dark:hover:bg-slate-800 text-slate-900 dark:text-white text-sm font-semibold transition-colors whitespace-nowrap focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-600"
                     >
-                      {isCurrent ? 'Open Free Calculator' : 'Start Free'}
+                      {isCurrent ? t.plans.openFreeCalculator : t.nav.startFree}
                     </button>
                   ) : (
                     <button
@@ -884,14 +1102,16 @@ export function HomeView({
                         isCurrent ? onOpenDashboard() : onSelectPaidPlan(planId)
                       }
                       className={`w-full py-2.5 px-4 rounded-lg text-sm font-semibold transition-colors whitespace-nowrap focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-600 ${
-                        isFeatured
+                        isFeatured || isExpiredThis
                           ? 'bg-blue-600 hover:bg-blue-700 text-white'
                           : 'bg-slate-900 dark:bg-white hover:bg-slate-800 dark:hover:bg-slate-100 text-white dark:text-slate-900'
                       }`}
                     >
-                      {isCurrent
-                        ? 'Current Plan · Dashboard'
-                        : `Choose ${planDef.name}`}
+                      {isExpiredThis
+                        ? fmt(t.dashboard.renewPlanCta, { plan: planCopy.name })
+                        : isCurrent
+                          ? t.plans.currentPlanDashboard
+                          : fmt(t.nav.choosePlan, { plan: planCopy.name })}
                     </button>
                   )}
                 </div>
@@ -904,15 +1124,12 @@ export function HomeView({
       {/* CLOSING CTA BANNER */}
       <section className="max-w-[1160px] mx-auto px-4 sm:px-8 py-12 sm:py-16">
         <div className="rounded-2xl bg-gradient-to-r from-[#0F172A] via-[#1E3A8A] to-[#2563EB] p-8 sm:p-10 text-white flex flex-col md:flex-row md:items-center justify-between gap-6">
-          <div className="space-y-2 max-w-xl">
-            <p className="text-xs font-medium text-blue-100">Ready in seconds</p>
+          <div className="space-y-2 max-w-xl text-start">
+            <p className="text-xs font-medium text-blue-100">{t.home.ctaEyebrow}</p>
             <h2 className="text-2xl sm:text-3xl font-bold tracking-tight text-white">
-              Start calculating with Numera today
+              {t.home.ctaTitle}
             </h2>
-            <p className="text-sm text-blue-100/90">
-              Run instant calculations and unit conversions right in your browser, or sign in to
-              save history and unlock scientific graphing.
-            </p>
+            <p className="text-sm text-blue-100/90">{t.home.ctaSubtitle}</p>
           </div>
           <div className="flex flex-wrap items-center gap-3 shrink-0">
             <button
@@ -920,14 +1137,14 @@ export function HomeView({
               onClick={() => onLaunchCalculator({ panelMode: 'calculator' })}
               className="px-5 py-2.5 rounded-lg bg-white hover:bg-blue-50 text-blue-700 text-sm font-semibold transition-colors whitespace-nowrap focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white"
             >
-              Open Calculator
+              {t.home.openCalculator}
             </button>
             <button
               type="button"
               onClick={authUser ? onOpenDashboard : () => onOpenAuth('register')}
               className="px-5 py-2.5 rounded-lg bg-white/15 hover:bg-white/25 border border-white/20 text-white text-sm font-semibold transition-colors whitespace-nowrap focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white"
             >
-              {authUser ? 'View Dashboard' : 'Sign Up Free'}
+              {authUser ? t.home.viewDashboard : t.home.signUpFree}
             </button>
           </div>
         </div>

@@ -42,6 +42,24 @@ function describeOperations(expr: string): string[] {
   return ops;
 }
 
+const SAVED_TOOL_FORMULAS: Record<string, string> = {
+  'Compound Interest Calculator': 'A = P(1 + r/n)^(nt) + PMT × [((1 + r_m)^m - 1) / r_m]',
+  'Investment Return Calculator': 'FV = P(1 + r)^t + PMT × [((1 + r_m)^m - 1) / r_m], Real FV = FV / (1 + i)^t',
+  'Advanced Loan Calculator': 'M = P × [i(1 + i)^n] / [(1 + i)^n - 1]',
+  'Savings Goal Calculator': 'PMT = [Target - Current(1 + i)^n] × i / [(1 + i)^n - 1]',
+  'Profit Margin Calculator': 'Gross Margin = (Revenue - Cost) / Revenue × 100',
+  'Markup Calculator': 'Selling Price = Cost × (1 + Markup% / 100)',
+  'Profit Margin & Markup Calculator': 'Margin = (Price - Cost) / Price × 100 | Markup = (Price - Cost) / Cost × 100',
+  'Break-Even Calculator': 'BEP (Units) = Fixed Costs / (Selling Price - Variable Cost)',
+  'Business Profit Calculator': 'Net Profit = (Revenue - COGS - Operating Expenses) × (1 - Tax Rate)',
+  'Product Pricing Calculator': 'Price = Landed Cost / (1 - Target Margin % - Fee %)',
+  'Profit & Loss (P&L) Calculator': 'Net Income = (Gross Sales - Returns - COGS) - Operating Expenses - Taxes',
+  'Business Expenses Calculator': 'Total Monthly Spend = Fixed Costs + Variable Costs',
+  'Sales Revenue Calculator': 'Net Sales = (Units × Price) × (1 - Discount%) × (1 - Refund%)',
+  'Business Break-Even Calculator': 'Target Units = (Fixed Overhead + Target Profit) / (Avg Price - Avg Variable Cost)',
+  'Business Discount Calculator': 'Sale Price = Original × (1 - Discount%)',
+};
+
 export function buildCalculationExplanation(params: {
   expression: string;
   resultFormatted: string;
@@ -49,6 +67,31 @@ export function buildCalculationExplanation(params: {
   detailLevel: ExplanationLevel;
 }): CalculationExplanation {
   const expr = params.expression.trim();
+  const toolMatch = expr.match(/^([A-Za-z0-9 &()/-]+Calculator)\s*\(([^)]+)\)$/);
+  if (toolMatch) {
+    const toolName = toolMatch[1].trim();
+    const metricName = toolMatch[2].trim();
+    const summary = `Saved ${toolName} result (${metricName}): ${params.resultFormatted}.`;
+    if (params.detailLevel === 'standard') {
+      return {
+        level: 'standard',
+        summary,
+      };
+    }
+    return {
+      level: 'detailed',
+      summary,
+      formulaNote:
+        SAVED_TOOL_FORMULAS[toolName] ??
+        `Formula applied by Numera ${toolName}.`,
+      steps: [
+        `1. Calculator tool: ${toolName}.`,
+        `2. Evaluated output metric: ${metricName}.`,
+        `3. Final computed result: ${params.resultFormatted}.`,
+      ],
+    };
+  }
+
   const angleUnit = params.angleUnit ?? 'deg';
   const ops = describeOperations(expr);
   const opsText =

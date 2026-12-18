@@ -332,7 +332,7 @@ export function CalculatorPanel({
     preview !== null && !preview.startsWith('= ') && !isPreviewGraphHint;
 
   return (
-    <div className="lg:col-span-7 min-w-0 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-3 sm:p-4 space-y-2.5 sm:space-y-3">
+    <div dir="ltr" className="lg:col-span-7 min-w-0 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-3 sm:p-4 space-y-2.5 sm:space-y-3">
       <div className="bg-slate-900 dark:bg-slate-950 border border-slate-800 rounded-xl p-3.5 sm:p-4 space-y-2">
         <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-slate-400">
           <div className="flex items-center gap-1.5 sm:gap-2 min-w-0">
@@ -816,19 +816,29 @@ export function CalculatorPanel({
               </p>
 
               {explanation.level === 'detailed' && explanation.formulaNote && (
-                <p className="text-[11px] font-mono text-blue-700 dark:text-blue-400">
-                  {explanation.formulaNote}
-                </p>
+                <div className="space-y-0.5">
+                  <p className="text-[11px] font-semibold text-slate-700 dark:text-slate-300">
+                    Formula Used
+                  </p>
+                  <p className="text-[11px] font-mono text-blue-700 dark:text-blue-400">
+                    {explanation.formulaNote}
+                  </p>
+                </div>
               )}
 
               {explanation.level === 'detailed' &&
                 explanation.steps &&
                 explanation.steps.length > 0 && (
-                  <ul className="space-y-1 text-[11px] text-slate-600 dark:text-slate-400 pt-1 border-t border-slate-200/70 dark:border-slate-800">
-                    {explanation.steps.map((step) => (
-                      <li key={step}>{step}</li>
-                    ))}
-                  </ul>
+                  <div className="space-y-1 pt-1 border-t border-slate-200/70 dark:border-slate-800">
+                    <p className="text-[11px] font-semibold text-slate-700 dark:text-slate-300">
+                      Calculation Breakdown
+                    </p>
+                    <ul className="space-y-1 text-[11px] text-slate-600 dark:text-slate-400">
+                      {explanation.steps.map((step) => (
+                        <li key={step}>{step}</li>
+                      ))}
+                    </ul>
+                  </div>
                 )}
             </div>
           )}

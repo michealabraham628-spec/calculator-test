@@ -1,8 +1,9 @@
 import { useEffect, useState, type FormEvent } from 'react';
 import { Check, X } from 'lucide-react';
+import { useI18n } from '../contexts/LanguageContext';
 import type { AuthUser, RuntimePublicConfig } from '../utils/paystackClient';
 import {
-  PLANS,
+  getConfiguredPlanPriceLabel,
   type PaidPlanId,
   type PlanId,
   type SupportedCurrency,
@@ -11,7 +12,12 @@ import { CurrencySwitcher } from './CurrencySwitcher';
 
 interface UpgradeModalProps {
   isOpen: boolean;
-  reason: 'limit_reached' | 'manual' | 'scientific_locked' | 'graphing_locked';
+  reason:
+    | 'limit_reached'
+    | 'history_limit_reached'
+    | 'manual'
+    | 'scientific_locked'
+    | 'graphing_locked';
   currentPlan: PlanId;
   currency: SupportedCurrency;
   authUser: AuthUser | null;
@@ -38,14 +44,19 @@ export function UpgradeModal({
   onRequireAuth,
   onConfirmPlan,
 }: UpgradeModalProps) {
+  const { t, fmt } = useI18n();
   const [selectedPlan, setSelectedPlan] = useState<PaidPlanId>(
     currentPlan === 'pro' ? 'business' : 'pro'
   );
 
   useEffect(() => {
     if (!isOpen) return;
+    if (reason === 'history_limit_reached') {
+      setSelectedPlan('pro');
+      return;
+    }
     setSelectedPlan(currentPlan === 'pro' ? 'business' : 'pro');
-  }, [isOpen, currentPlan]);
+  }, [isOpen, currentPlan, reason]);
 
   useEffect(() => {
     if (!isOpen) return;
@@ -61,34 +72,47 @@ export function UpgradeModal({
   if (!isOpen) return null;
 
   const isLimitReached = reason === 'limit_reached';
+  const isHistoryLimitReached = reason === 'history_limit_reached';
   const isScientificLocked = reason === 'scientific_locked';
   const isGraphingLocked = reason === 'graphing_locked';
-  const proPrice = PLANS.pro.prices[currency].label;
-  const bizPrice = PLANS.business.prices[currency].label;
+  const proPrice = getConfiguredPlanPriceLabel('pro', currency, runtimeConfig?.plans);
+  const bizPrice = getConfiguredPlanPriceLabel('business', currency, runtimeConfig?.plans);
   const paystackConfigured = Boolean(runtimeConfig?.configured);
+  const selectedPlanCheck =
+    runtimeConfig?.currencyVerification?.[currency]?.[selectedPlan] ?? null;
   const selectedPlanCodeMissing =
     paystackConfigured &&
     runtimeConfig &&
     !runtimeConfig.planCodesConfigured[currency][selectedPlan];
+  const selectedPlanUnavailable = Boolean(
+    paystackConfigured && (selectedPlanCodeMissing || selectedPlanCheck?.blocked)
+  );
+  const alternateCurrency: SupportedCurrency = currency === 'USD' ? 'NGN' : 'USD';
+  const alternateCheck =
+    runtimeConfig?.currencyVerification?.[alternateCurrency]?.[selectedPlan] ?? null;
+  const alternatePlanReady = Boolean(
+    runtimeConfig?.planCodesConfigured[alternateCurrency][selectedPlan] &&
+      !alternateCheck?.blocked
+  );
 
-  const title = isLimitReached
-    ? currentPlan === 'pro'
-      ? 'Monthly calculation limit reached'
-      : 'Free calculation limit reached'
-    : isGraphingLocked
-      ? 'Unlock Live Function Graphing'
-      : isScientificLocked
-        ? 'Unlock Scientific Calculator'
-        : 'Choose a monthly plan';
-  const subtitle = isLimitReached
-    ? currentPlan === 'pro'
-      ? 'You have used all 100 Pro calculations for this month.'
-      : 'You have used all 5 free calculations.'
-    : isGraphingLocked
-      ? 'Visualize math functions alongside the scientific calculator on Pro and Business plans.'
-      : isScientificLocked
-        ? 'Scientific functions (sin, cos, tan, log, ln, exponents) are available on Pro and Business plans.'
-        : `Select Pro (${proPrice}/mo) or Business (${bizPrice}/mo).`;
+  const title = isHistoryLimitReached
+    ? t.upgrade.titleHistory
+    : isLimitReached
+      ? t.upgrade.titleLimit
+      : isGraphingLocked
+        ? t.upgrade.titleGraph
+        : isScientificLocked
+          ? t.upgrade.titleScientific
+          : t.upgrade.titleDefault;
+  const subtitle = isHistoryLimitReached
+    ? t.upgrade.subHistory
+    : isLimitReached
+      ? t.upgrade.subLimit
+      : isGraphingLocked
+        ? t.upgrade.subGraph
+        : isScientificLocked
+          ? t.upgrade.subScientific
+          : fmt(t.upgrade.subDefault, { pro: proPrice, biz: bizPrice });
 
   const handleSubmit = (e: FormEvent) => {
     e.preventDefault();
@@ -131,7 +155,7 @@ export function UpgradeModal({
             type="button"
             disabled={isSubmitting}
             onClick={onClose}
-            aria-label="Close"
+            aria-label={t.upgrade.close}
             className="text-slate-400 hover:text-slate-600 dark:hover:text-slate-200 p-1 rounded focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-600 disabled:opacity-50"
           >
             <X className="w-4 h-4" aria-hidden="true" />
@@ -140,7 +164,7 @@ export function UpgradeModal({
 
         <div className="flex items-center justify-between gap-2">
           <span className="text-xs font-medium text-slate-600 dark:text-slate-400">
-            Currency
+            {t.upgrade.currencyLabel}
           </span>
           <CurrencySwitcher currency={currency} onChange={onCurrencyChange} />
         </div>
@@ -148,7 +172,6 @@ export function UpgradeModal({
         <form noValidate onSubmit={handleSubmit} className="space-y-4">
           <div className="space-y-2.5">
             {options.map((planId) => {
-              const plan = PLANS[planId];
               const isSelected = selectedPlan === planId;
               return (
                 <button
@@ -157,7 +180,7 @@ export function UpgradeModal({
                   disabled={isSubmitting}
                   onClick={() => setSelectedPlan(planId)}
                   aria-pressed={isSelected}
-                  className={`w-full text-left p-4 rounded-xl border focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-600 ${
+                  className={`w-full text-start p-4 rounded-xl border focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-600 ${
                     isSelected
                       ? 'border-blue-600 bg-blue-50/40 dark:bg-blue-950/20'
                       : 'border-slate-200 dark:border-slate-800 hover:border-slate-300 dark:hover:border-slate-700'
@@ -165,11 +188,11 @@ export function UpgradeModal({
                 >
                   <div className="flex items-center justify-between gap-2">
                     <span className="text-sm font-semibold text-slate-900 dark:text-white">
-                      {plan.name}
+                      {t.plans[planId].name}
                     </span>
                     <div className="flex items-center gap-2 shrink-0">
-                      <span className="font-mono text-sm font-bold tabular-nums text-slate-900 dark:text-white">
-                        {plan.prices[currency].label} / mo
+                      <span dir="ltr" className="font-mono text-sm font-bold tabular-nums text-slate-900 dark:text-white">
+                        {getConfiguredPlanPriceLabel(planId, currency, runtimeConfig?.plans)} / mo
                       </span>
                       {isSelected && (
                         <Check
@@ -180,7 +203,7 @@ export function UpgradeModal({
                     </div>
                   </div>
                   <p className="text-xs text-slate-600 dark:text-slate-400 mt-1">
-                    {plan.shortDescription}
+                    {t.plans[planId].shortDesc}
                   </p>
                 </button>
               );
@@ -191,34 +214,48 @@ export function UpgradeModal({
             {authUser ? (
               <>
                 <p className="font-medium text-slate-900 dark:text-white">
-                  Billing account: {authUser.email}
+                  {fmt(t.upgrade.billingAccount, { email: authUser.email })}
                 </p>
                 <p className="text-[11px] text-slate-500 dark:text-slate-400">
                   {paystackConfigured
-                    ? runtimeConfig?.mode === 'test'
-                      ? 'Paystack Test Mode · Verified server-side before activating.'
-                      : 'Recurring monthly billing via Paystack.'
-                    : 'Paystack server keys are not configured yet.'}
+                    ? selectedPlanCheck?.providerVerified
+                      ? `Verified with Paystack · ${currency} (${currency === 'NGN' ? '₦' : '$'}).`
+                      : runtimeConfig?.mode === 'test'
+                        ? t.plans.paystackTestMode
+                        : t.plans.paystackLive
+                    : t.plans.paystackNotConfigured}
                 </p>
               </>
             ) : (
               <>
                 <p className="font-medium text-slate-900 dark:text-white">
-                  Sign in required before checkout
+                  {t.upgrade.signInRequiredTitle}
                 </p>
                 <p className="text-[11px] text-slate-500 dark:text-slate-400">
-                  Create or sign in to your Numera account so your subscription and usage
-                  stay synced.
+                  {t.upgrade.signInRequiredDesc}
                 </p>
               </>
             )}
           </div>
 
-          {selectedPlanCodeMissing && (
-            <p className="text-xs text-amber-700 dark:text-amber-300">
-              {currency} recurring plan code is not configured yet. Switch to{' '}
-              {currency === 'USD' ? 'NGN (₦)' : 'USD ($)'} to proceed.
-            </p>
+          {selectedPlanUnavailable && (
+            <div className="flex items-center justify-between gap-2 rounded-lg border border-amber-200 dark:border-amber-900/60 bg-amber-50/50 dark:bg-amber-950/20 px-3 py-2 text-xs text-amber-800 dark:text-amber-300">
+              <span>
+                {selectedPlanCheck?.reason ??
+                  `${currency} payments are not enabled on this Paystack account yet. Switch to ${
+                    alternateCurrency === 'NGN' ? 'NGN (₦)' : 'USD ($)'
+                  } to proceed.`}
+              </span>
+              {alternatePlanReady && (
+                <button
+                  type="button"
+                  onClick={() => onCurrencyChange(alternateCurrency)}
+                  className="px-2.5 py-1 text-[11px] font-medium bg-amber-100 dark:bg-amber-900/50 hover:bg-amber-200 dark:hover:bg-amber-900 rounded-md whitespace-nowrap shrink-0"
+                >
+                  {fmt(t.upgrade.useCurrency, { currency: alternateCurrency })}
+                </button>
+              )}
+            </div>
           )}
 
           {checkoutError && (
@@ -234,20 +271,20 @@ export function UpgradeModal({
               onClick={onClose}
               className="px-3.5 py-2 text-xs font-medium text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white rounded-lg focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-600 disabled:opacity-50"
             >
-              Cancel
+              {t.upgrade.cancel}
             </button>
             <button
               type="submit"
-              disabled={isSubmitting || Boolean(selectedPlanCodeMissing)}
+              disabled={isSubmitting || selectedPlanUnavailable}
               className="px-4 py-2.5 text-xs font-medium text-white bg-blue-600 hover:bg-blue-700 rounded-lg whitespace-nowrap focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-600 disabled:opacity-60"
             >
               {!authUser
-                ? 'Sign In to Subscribe'
+                ? t.upgrade.signInToSubscribe
                 : isSubmitting
-                  ? 'Connecting to Paystack...'
+                  ? t.upgrade.connecting
                   : selectedPlan === 'pro'
-                    ? `Start Pro (${proPrice}/mo)`
-                    : `Start Business (${bizPrice}/mo)`}
+                    ? fmt(t.upgrade.startPro, { price: proPrice })
+                    : fmt(t.upgrade.startBusiness, { price: bizPrice })}
             </button>
           </div>
         </form>

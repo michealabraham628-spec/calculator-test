@@ -5,8 +5,10 @@ export type FinancialToolId =
   | 'investment_return'
   | 'advanced_loan'
   | 'savings_goal'
-  | 'profit_margin_markup'
-  | 'break_even';
+  | 'profit_margin'
+  | 'markup'
+  | 'break_even'
+  | 'profit_margin_markup';
 
 export type BusinessToolId =
   | 'business_profit'
@@ -16,6 +18,11 @@ export type BusinessToolId =
   | 'sales_revenue'
   | 'business_break_even'
   | 'business_discount';
+
+export interface ToolEnteredValue {
+  label: string;
+  value: string;
+}
 
 export interface ToolMetric {
   label: string;
@@ -34,8 +41,10 @@ export type ToolEvaluationResult =
       ok: true;
       toolId: FinancialToolId | BusinessToolId;
       tier: 'pro' | 'business';
+      currency: SupportedCurrency;
       title: string;
       summary: string;
+      enteredValues: ToolEnteredValue[];
       metrics: ToolMetric[];
       breakdown: ToolBreakdownRow[];
       formula: string;
@@ -65,12 +74,61 @@ export interface WorkspaceScenario {
   overheadChangePct: number;
 }
 
-export interface SmartWorkspaceData {
+export interface WorkspacePriceOption {
+  id: string;
+  label: string;
+  sellingPrice: number;
+  unitCost: number;
+  expectedUnits: number;
+  fixedOverhead: number;
+}
+
+export interface WorkspaceSavedCalculation {
+  id: string;
+  name: string;
+  toolId: BusinessToolId | FinancialToolId;
+  inputs: Record<string, string>;
+  currency: SupportedCurrency;
+  primaryMetricLabel: string;
+  primaryMetricValue: string;
+  summary: string;
+  note?: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export type ReportingPeriodId = 'monthly' | 'quarterly' | 'annual' | 'custom';
+
+export interface WorkspaceProject {
+  id: string;
+  name: string;
   businessName: string;
+  currency: SupportedCurrency;
+  reportingPeriod: ReportingPeriodId;
+  reportingPeriodLabel: string;
   monthlyFixedOverhead: number;
   taxRatePct: number;
   products: WorkspaceProduct[];
   scenarios: WorkspaceScenario[];
+  priceOptions: WorkspacePriceOption[];
+  savedCalculations: WorkspaceSavedCalculation[];
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface SmartWorkspaceData {
+  businessName: string;
+  currency?: SupportedCurrency;
+  monthlyFixedOverhead: number;
+  taxRatePct: number;
+  reportingPeriod?: ReportingPeriodId;
+  reportingPeriodLabel?: string;
+  products: WorkspaceProduct[];
+  scenarios: WorkspaceScenario[];
+  priceOptions?: WorkspacePriceOption[];
+  savedCalculations?: WorkspaceSavedCalculation[];
+  activeProjectId?: string;
+  projects?: WorkspaceProject[];
   updatedAt: string;
 }
 
@@ -104,7 +162,30 @@ export interface ScenarioComparisonMetric {
   breakEvenRevenue: number | null;
 }
 
+export interface PriceOptionComparisonMetric {
+  id: string;
+  label: string;
+  sellingPrice: number;
+  unitCost: number;
+  expectedUnits: number;
+  fixedOverhead: number;
+  revenue: number;
+  cogs: number;
+  totalExpenses: number;
+  grossProfit: number;
+  netProfitBeforeTax: number;
+  estimatedTax: number;
+  netProfitAfterTax: number;
+  grossMarginPct: number;
+  netMarginPct: number;
+  profitPerUnit: number;
+}
+
 export interface WorkspaceAnalytics {
+  currency: SupportedCurrency;
+  reportingPeriod: ReportingPeriodId;
+  reportingPeriodLabel: string;
+  periodMultiplier: number;
   summary: {
     totalMonthlyRevenue: number;
     totalMonthlyCogs: number;
@@ -117,11 +198,17 @@ export interface WorkspaceAnalytics {
     netProfitAfterTax: number;
     netMarginPct: number;
     totalUnitsSold: number;
+    periodRevenue: number;
+    periodExpenses: number;
+    periodGrossProfit: number;
+    periodNetProfitAfterTax: number;
   };
   productPerformance: ProductPerformanceMetric[];
   topProfitProduct: string | null;
   lowestMarginProduct: string | null;
   scenarioComparisons: ScenarioComparisonMetric[];
+  priceOptionComparisons: PriceOptionComparisonMetric[];
+  bestPriceOption: string | null;
 }
 
 export const FINANCIAL_TOOL_META: Array<{
@@ -155,10 +242,16 @@ export const FINANCIAL_TOOL_META: Array<{
     description: 'Calculate the monthly deposit required to reach a target savings milestone.',
   },
   {
-    id: 'profit_margin_markup',
-    title: 'Profit Margin & Markup Calculator',
-    shortTitle: 'Margin & Markup',
-    description: 'Convert between cost, selling price, gross margin %, and markup %.',
+    id: 'profit_margin',
+    title: 'Profit Margin Calculator',
+    shortTitle: 'Profit Margin',
+    description: 'Compute gross margin %, net profit margin %, and profit per unit from revenue and costs.',
+  },
+  {
+    id: 'markup',
+    title: 'Markup Calculator',
+    shortTitle: 'Markup',
+    description: 'Calculate selling price, markup profit, and equivalent margin from cost and markup %.',
   },
   {
     id: 'break_even',
@@ -275,7 +368,10 @@ function assertPositive(name: string, val: number): string | null {
 }
 
 export function isFinancialToolId(value: unknown): value is FinancialToolId {
-  return FINANCIAL_TOOL_META.some((item) => item.id === value);
+  return (
+    value === 'profit_margin_markup' ||
+    FINANCIAL_TOOL_META.some((item) => item.id === value)
+  );
 }
 
 export function isBusinessToolId(value: unknown): value is BusinessToolId {
@@ -343,8 +439,16 @@ export function evaluateFinancialTool(
         ok: true,
         toolId,
         tier: 'pro',
+        currency,
         title: 'Compound Interest Calculator',
         summary: `After ${formatToolNumber(years)} years at ${formatToolPercent(ratePct)} compounded ${freq.label.toLowerCase()}, your balance reaches ${money(balance)}.`,
+        enteredValues: [
+          { label: 'Initial Principal', value: money(principal) },
+          { label: 'Monthly Deposit', value: money(monthlyDeposit) },
+          { label: 'Annual Interest Rate', value: formatToolPercent(ratePct) },
+          { label: 'Time Period', value: `${formatToolNumber(years)} years` },
+          { label: 'Compounding Frequency', value: freq.label },
+        ],
         metrics: [
           { label: 'Final Balance', value: money(balance), highlight: true },
           { label: 'Total Principal & Deposits', value: money(totalContributions) },
@@ -399,8 +503,16 @@ export function evaluateFinancialTool(
         ok: true,
         toolId,
         tier: 'pro',
+        currency,
         title: 'Investment Return Calculator',
         summary: `Invested capital of ${money(totalInvested)} grows to ${money(balance)} nominal value (${formatToolPercent(roiPct)} ROI).`,
+        enteredValues: [
+          { label: 'Initial Investment', value: money(initial) },
+          { label: 'Monthly Addition', value: money(monthly) },
+          { label: 'Expected Annual Return', value: formatToolPercent(annualReturn) },
+          { label: 'Investment Duration', value: `${formatToolNumber(years)} years` },
+          { label: 'Expected Inflation', value: formatToolPercent(inflationPct) },
+        ],
         metrics: [
           { label: 'Projected Portfolio Value', value: money(balance), highlight: true },
           { label: 'Total Capital Invested', value: money(totalInvested) },
@@ -470,8 +582,15 @@ export function evaluateFinancialTool(
         ok: true,
         toolId,
         tier: 'pro',
+        currency,
         title: 'Advanced Loan Calculator',
         summary: `Base monthly payment is ${money(basePayment)}/mo${extraMonthly > 0 ? `; adding ${money(extraMonthly)}/mo saves ${money(interestSaved)} in interest` : ''}.`,
+        enteredValues: [
+          { label: 'Loan Principal', value: money(principal) },
+          { label: 'Annual Interest Rate', value: formatToolPercent(annualRate) },
+          { label: 'Loan Term', value: `${Math.round(termMonths)} months` },
+          { label: 'Extra Monthly Payment', value: money(extraMonthly) },
+        ],
         metrics: [
           { label: 'Base Monthly Payment', value: money(basePayment), highlight: true },
           { label: 'Total Interest (With Plan)', value: money(actualInterest) },
@@ -530,11 +649,18 @@ export function evaluateFinancialTool(
         ok: true,
         toolId,
         tier: 'pro',
+        currency,
         title: 'Savings Goal Calculator',
         summary:
           requiredMonthly === 0
             ? `Your current savings of ${money(currentSavings)} will already reach ${money(targetAmount)} in ${n} months.`
             : `Save ${money(requiredMonthly)}/month for ${n} months to reach ${money(targetAmount)}.`,
+        enteredValues: [
+          { label: 'Target Savings Goal', value: money(targetAmount) },
+          { label: 'Current Savings', value: money(currentSavings) },
+          { label: 'Target Timeframe', value: `${n} months` },
+          { label: 'Annual Interest Rate', value: formatToolPercent(annualRate) },
+        ],
         metrics: [
           { label: 'Required Monthly Deposit', value: money(requiredMonthly), highlight: true },
           { label: 'Target Goal', value: money(targetAmount) },
@@ -551,6 +677,112 @@ export function evaluateFinancialTool(
           `1. Current savings ${money(currentSavings)} grows over ${n} months at ${formatToolPercent(annualRate)}/yr to ${money(futureOfCurrent)}.`,
           `2. Remaining target shortfall = ${money(targetAmount)} - ${money(futureOfCurrent)} = ${money(gap)}.`,
           `3. Required monthly contribution = ${money(requiredMonthly)}/month (total deposits ${money(totalNewDeposits)}, interest earned ${money(interestEarned)}).`,
+        ],
+      };
+    }
+
+    case 'profit_margin': {
+      const sellingPrice = readNum(inputs, 'sellingPrice', 6000);
+      const costPrice = readNum(inputs, 'costPrice', 4000);
+      const operatingExpenses = readNum(inputs, 'operatingExpenses', 0);
+
+      const err =
+        assertPositive('Revenue / Selling price', sellingPrice) ||
+        assertNonNegative('Cost of goods / cost price', costPrice) ||
+        assertNonNegative('Operating expenses', operatingExpenses);
+      if (err) return { ok: false, error: err };
+
+      const grossProfit = sellingPrice - costPrice;
+      const grossMarginPct = (grossProfit / sellingPrice) * 100;
+      const netProfit = grossProfit - operatingExpenses;
+      const netMarginPct = (netProfit / sellingPrice) * 100;
+      const costRatioPct = (costPrice / sellingPrice) * 100;
+      const equivalentMarkupPct = costPrice > 0 ? (grossProfit / costPrice) * 100 : 0;
+
+      return {
+        ok: true,
+        toolId,
+        tier: 'pro',
+        currency,
+        title: 'Profit Margin Calculator',
+        summary: `Revenue of ${money(sellingPrice)} with ${money(costPrice)} cost and ${money(operatingExpenses)} operating expenses yields a ${formatToolPercent(grossMarginPct)} gross margin and ${formatToolPercent(netMarginPct)} net margin.`,
+        enteredValues: [
+          { label: 'Revenue / Selling Price', value: money(sellingPrice) },
+          { label: 'Cost of Goods / Cost Price', value: money(costPrice) },
+          { label: 'Operating Expenses', value: money(operatingExpenses) },
+        ],
+        metrics: [
+          { label: 'Gross Profit Margin', value: formatToolPercent(grossMarginPct), highlight: true },
+          { label: 'Net Profit Margin', value: formatToolPercent(netMarginPct), highlight: true },
+          { label: 'Gross Profit', value: money(grossProfit) },
+          { label: 'Net Profit', value: money(netProfit) },
+        ],
+        breakdown: [
+          { label: 'Revenue / Selling Price', value: money(sellingPrice) },
+          { label: 'Cost of Goods / Cost Price', value: money(costPrice), note: `${formatToolPercent(costRatioPct)} of revenue` },
+          { label: 'Operating Expenses', value: money(operatingExpenses) },
+          { label: 'Equivalent Markup %', value: formatToolPercent(equivalentMarkupPct) },
+        ],
+        formula: 'Gross Margin = (Revenue - Cost) / Revenue × 100 | Net Margin = (Revenue - Cost - Expenses) / Revenue × 100',
+        explanationSteps: [
+          `1. Gross Profit = Revenue (${money(sellingPrice)}) - Cost (${money(costPrice)}) = ${money(grossProfit)}.`,
+          `2. Gross Profit Margin = ${money(grossProfit)} ÷ ${money(sellingPrice)} × 100 = ${formatToolPercent(grossMarginPct)}.`,
+          `3. Net Profit = ${money(grossProfit)} - Operating Expenses (${money(operatingExpenses)}) = ${money(netProfit)}.`,
+          `4. Net Profit Margin = ${money(netProfit)} ÷ ${money(sellingPrice)} × 100 = ${formatToolPercent(netMarginPct)}.`,
+        ],
+        warning:
+          netProfit < 0
+            ? 'Total costs and operating expenses exceed revenue, resulting in a negative net profit margin.'
+            : grossProfit < 0
+              ? 'Cost price exceeds selling price, resulting in a negative gross margin.'
+              : undefined,
+      };
+    }
+
+    case 'markup': {
+      const costPrice = readNum(inputs, 'costPrice', 4000);
+      const markupPct = readNum(inputs, 'markupPct', 50);
+
+      const err =
+        assertPositive('Cost price', costPrice) ||
+        assertNonNegative('Markup percentage', markupPct);
+      if (err) return { ok: false, error: err };
+      if (markupPct > 10000) {
+        return { ok: false, error: 'Markup percentage cannot exceed 10,000%.' };
+      }
+
+      const markupAmount = costPrice * (markupPct / 100);
+      const sellingPrice = costPrice + markupAmount;
+      const multiplier = sellingPrice / costPrice;
+      const equivalentMarginPct = sellingPrice > 0 ? (markupAmount / sellingPrice) * 100 : 0;
+
+      return {
+        ok: true,
+        toolId,
+        tier: 'pro',
+        currency,
+        title: 'Markup Calculator',
+        summary: `Applying a ${formatToolPercent(markupPct)} markup to a ${money(costPrice)} cost gives a ${money(sellingPrice)} selling price (${money(markupAmount)} profit; ${formatToolPercent(equivalentMarginPct)} gross margin).`,
+        enteredValues: [
+          { label: 'Cost Price', value: money(costPrice) },
+          { label: 'Markup Percentage', value: formatToolPercent(markupPct) },
+        ],
+        metrics: [
+          { label: 'Recommended Selling Price', value: money(sellingPrice), highlight: true },
+          { label: 'Markup Amount (Profit)', value: money(markupAmount), highlight: true },
+          { label: 'Price Multiplier', value: `${multiplier.toFixed(2)}×` },
+          { label: 'Equivalent Gross Margin', value: formatToolPercent(equivalentMarginPct) },
+        ],
+        breakdown: [
+          { label: 'Base Cost Price', value: money(costPrice) },
+          { label: 'Added Markup', value: money(markupAmount), note: formatToolPercent(markupPct) },
+          { label: 'Cost Share of Selling Price', value: formatToolPercent(100 - equivalentMarginPct) },
+        ],
+        formula: 'Selling Price = Cost × (1 + Markup% / 100) | Equivalent Margin = Markup Profit / Selling Price × 100',
+        explanationSteps: [
+          `1. Markup Profit = Cost (${money(costPrice)}) × (${formatToolPercent(markupPct)} ÷ 100) = ${money(markupAmount)}.`,
+          `2. Selling Price = ${money(costPrice)} + ${money(markupAmount)} = ${money(sellingPrice)} (${multiplier.toFixed(2)}× cost).`,
+          `3. Equivalent Profit Margin = ${money(markupAmount)} ÷ ${money(sellingPrice)} × 100 = ${formatToolPercent(equivalentMarginPct)}.`,
         ],
       };
     }
@@ -573,8 +805,13 @@ export function evaluateFinancialTool(
         ok: true,
         toolId,
         tier: 'pro',
+        currency,
         title: 'Profit Margin & Markup Calculator',
         summary: `Selling at ${money(sellingPrice)} on a ${money(cost)} cost yields ${money(grossProfit)} profit (${formatToolPercent(marginPct)} margin, ${formatToolPercent(markupPct)} markup).`,
+        enteredValues: [
+          { label: 'Cost Price', value: money(cost) },
+          { label: 'Selling Price', value: money(sellingPrice) },
+        ],
         metrics: [
           { label: 'Gross Margin', value: formatToolPercent(marginPct), highlight: true },
           { label: 'Markup Percentage', value: formatToolPercent(markupPct), highlight: true },
@@ -627,8 +864,14 @@ export function evaluateFinancialTool(
         ok: true,
         toolId,
         tier: 'pro',
+        currency,
         title: 'Break-Even Calculator',
         summary: `Sell at least ${formatToolNumber(wholeUnits, 0)} units (${money(breakEvenRevenue)} in revenue) to cover ${money(fixedCosts)} in fixed costs.`,
+        enteredValues: [
+          { label: 'Total Fixed Costs', value: money(fixedCosts) },
+          { label: 'Variable Cost / Unit', value: money(variableCost) },
+          { label: 'Selling Price / Unit', value: money(pricePerUnit) },
+        ],
         metrics: [
           { label: 'Break-Even Units', value: `${formatToolNumber(wholeUnits, 0)} units`, highlight: true },
           { label: 'Break-Even Revenue', value: money(breakEvenRevenue), highlight: true },
@@ -688,8 +931,15 @@ export function evaluateBusinessTool(
         ok: true,
         toolId,
         tier: 'business',
+        currency,
         title: 'Business Profit Calculator',
         summary: `On ${money(revenue)} revenue, net profit after tax is ${money(netProfit)} (${formatToolPercent(netMarginPct)} net margin).`,
+        enteredValues: [
+          { label: 'Total Revenue', value: money(revenue) },
+          { label: 'Cost of Goods Sold', value: money(cogs) },
+          { label: 'Operating Expenses', value: money(operatingExpenses) },
+          { label: 'Tax Rate', value: formatToolPercent(taxRatePct) },
+        ],
         metrics: [
           { label: 'Net Profit After Tax', value: money(netProfit), highlight: true },
           { label: 'Gross Profit', value: money(grossProfit) },
@@ -743,8 +993,16 @@ export function evaluateBusinessTool(
         ok: true,
         toolId,
         tier: 'business',
+        currency,
         title: 'Product Pricing Calculator',
         summary: `To achieve a ${formatToolPercent(targetMarginPct)} net margin after ${formatToolPercent(platformFeePct)} fees, price the product at ${money(recommendedPrice)}.`,
+        enteredValues: [
+          { label: 'Unit Cost', value: money(unitCost) },
+          { label: 'Packaging & Shipping', value: money(packagingShipping) },
+          { label: 'Overhead per Unit', value: money(overheadPerUnit) },
+          { label: 'Target Margin %', value: formatToolPercent(targetMarginPct) },
+          { label: 'Platform Fee %', value: formatToolPercent(platformFeePct) },
+        ],
         metrics: [
           { label: 'Recommended Selling Price', value: money(recommendedPrice), highlight: true },
           { label: 'Total Landed Unit Cost', value: money(landedCost) },
@@ -794,8 +1052,17 @@ export function evaluateBusinessTool(
         ok: true,
         toolId,
         tier: 'business',
+        currency,
         title: 'Profit & Loss (P&L) Calculator',
         summary: `Net sales of ${money(netSales)} produced ${money(operatingIncome)} operating income and ${money(netIncome)} net income.`,
+        enteredValues: [
+          { label: 'Gross Sales', value: money(grossSales) },
+          { label: 'Discounts & Returns', value: money(discountsReturns) },
+          { label: 'COGS', value: money(cogs) },
+          { label: 'Payroll & Rent', value: money(payrollRent) },
+          { label: 'Marketing & Ops', value: money(marketingOps) },
+          { label: 'Taxes', value: money(taxes) },
+        ],
         metrics: [
           { label: 'Net Income', value: money(netIncome), highlight: true },
           { label: 'Net Sales Revenue', value: money(netSales) },
@@ -855,8 +1122,17 @@ export function evaluateBusinessTool(
         ok: true,
         toolId,
         tier: 'business',
+        currency,
         title: 'Business Expenses Calculator',
         summary: `Monthly expenses total ${money(totalMonthly)} (${money(annualizedBurn)}/year), representing ${formatToolPercent(expenseRatioPct)} of revenue.`,
+        enteredValues: [
+          { label: 'Rent & Utilities', value: money(rentUtilities) },
+          { label: 'Payroll', value: money(payroll) },
+          { label: 'Inventory & Supplies', value: money(inventorySupplies) },
+          { label: 'Marketing & Software', value: money(marketingSoftware) },
+          { label: 'Miscellaneous', value: money(miscExpenses) },
+          { label: 'Monthly Revenue', value: money(monthlyRevenue) },
+        ],
         metrics: [
           { label: 'Total Monthly Expenses', value: money(totalMonthly), highlight: true },
           { label: 'Annualized Run-Rate', value: money(annualizedBurn) },
@@ -910,8 +1186,16 @@ export function evaluateBusinessTool(
         ok: true,
         toolId,
         tier: 'business',
+        currency,
         title: 'Sales Revenue Calculator',
         summary: `${formatToolNumber(unitsSold, 0)} units at ${money(unitPrice)} generate ${money(netSales)} net sales revenue (${money(totalBilled)} including tax).`,
+        enteredValues: [
+          { label: 'Units Sold', value: formatToolNumber(unitsSold, 0) },
+          { label: 'Unit Price', value: money(unitPrice) },
+          { label: 'Average Discount %', value: formatToolPercent(discountPct) },
+          { label: 'Refund / Return %', value: formatToolPercent(refundPct) },
+          { label: 'Sales Tax / VAT %', value: formatToolPercent(taxRatePct) },
+        ],
         metrics: [
           { label: 'Net Sales Revenue', value: money(netSales), highlight: true },
           { label: 'Gross Sales Revenue', value: money(grossRevenue) },
@@ -965,8 +1249,15 @@ export function evaluateBusinessTool(
         ok: true,
         toolId,
         tier: 'business',
+        currency,
         title: 'Business Break-Even Calculator',
         summary: `Break even at ${formatToolNumber(breakEvenUnits, 0)} orders/month (${money(breakEvenRevenue)}); reach ${money(targetProfit)} profit at ${formatToolNumber(targetUnits, 0)} orders.`,
+        enteredValues: [
+          { label: 'Monthly Fixed Overhead', value: money(monthlyOverhead) },
+          { label: 'Average Selling Price', value: money(avgUnitPrice) },
+          { label: 'Average Variable Cost', value: money(avgVariableCost) },
+          { label: 'Target Monthly Profit', value: money(targetProfit) },
+        ],
         metrics: [
           { label: 'Break-Even Orders / Month', value: `${formatToolNumber(breakEvenUnits, 0)}`, highlight: true },
           { label: 'Break-Even Revenue', value: money(breakEvenRevenue) },
@@ -1013,8 +1304,15 @@ export function evaluateBusinessTool(
         ok: true,
         toolId,
         tier: 'business',
+        currency,
         title: 'Business Discount Calculator',
         summary: `A ${formatToolPercent(discountPct)} discount reduces unit price to ${money(discountedPrice)}, leaving ${formatToolPercent(postMarginPct)} margin across ${formatToolNumber(quantity, 0)} units.`,
+        enteredValues: [
+          { label: 'Original Unit Price', value: money(originalPrice) },
+          { label: 'Unit Cost', value: money(unitCost) },
+          { label: 'Discount %', value: formatToolPercent(discountPct) },
+          { label: 'Order Quantity', value: `${formatToolNumber(quantity, 0)} units` },
+        ],
         metrics: [
           { label: 'Discounted Unit Price', value: money(discountedPrice), highlight: true },
           { label: 'Total Order Revenue', value: money(totalOrderRevenue) },
@@ -1043,12 +1341,87 @@ export function evaluateBusinessTool(
   }
 }
 
-export function createDefaultWorkspace(): SmartWorkspaceData {
+export function getReportingPeriodMeta(
+  period?: ReportingPeriodId,
+  customLabel?: string
+): { id: ReportingPeriodId; label: string; multiplier: number } {
+  switch (period) {
+    case 'quarterly':
+      return { id: 'quarterly', label: 'Quarterly (3 Months)', multiplier: 3 };
+    case 'annual':
+      return { id: 'annual', label: 'Annual (12 Months)', multiplier: 12 };
+    case 'custom': {
+      const cleaned = typeof customLabel === 'string' ? customLabel.trim() : '';
+      return {
+        id: 'custom',
+        label: cleaned || 'Custom Reporting Period',
+        multiplier: 1,
+      };
+    }
+    default:
+      return { id: 'monthly', label: 'Monthly (1 Month)', multiplier: 1 };
+  }
+}
+
+export function createDefaultPriceOptions(): WorkspacePriceOption[] {
+  return [
+    {
+      id: 'opt_a',
+      label: 'Option A',
+      sellingPrice: 5000,
+      unitCost: 3000,
+      expectedUnits: 150,
+      fixedOverhead: 120000,
+    },
+    {
+      id: 'opt_b',
+      label: 'Option B',
+      sellingPrice: 6000,
+      unitCost: 3000,
+      expectedUnits: 140,
+      fixedOverhead: 120000,
+    },
+    {
+      id: 'opt_c',
+      label: 'Option C',
+      sellingPrice: 7000,
+      unitCost: 3000,
+      expectedUnits: 120,
+      fixedOverhead: 120000,
+    },
+  ];
+}
+
+export function createProjectFromWorkspaceTemplate(
+  params: {
+    id?: string;
+    name?: string;
+    businessName?: string;
+    currency?: SupportedCurrency;
+    reportingPeriod?: ReportingPeriodId;
+    reportingPeriodLabel?: string;
+    monthlyFixedOverhead?: number;
+    taxRatePct?: number;
+    products?: WorkspaceProduct[];
+    scenarios?: WorkspaceScenario[];
+    priceOptions?: WorkspacePriceOption[];
+    savedCalculations?: WorkspaceSavedCalculation[];
+  } = {}
+): WorkspaceProject {
+  const nowIso = new Date().toISOString();
+  const projectCurrency: SupportedCurrency = params.currency === 'USD' ? 'USD' : 'NGN';
+  const reportingPeriod = params.reportingPeriod ?? 'monthly';
+  const periodMeta = getReportingPeriodMeta(reportingPeriod, params.reportingPeriodLabel);
   return {
-    businessName: 'My Business Workspace',
-    monthlyFixedOverhead: 180000,
-    taxRatePct: 10,
-    products: [
+    id: params.id ?? `proj_${Date.now()}`,
+    name: params.name?.trim() || 'Core Retail Launch',
+    businessName: params.businessName?.trim() || 'My Business Workspace',
+    currency: projectCurrency,
+    reportingPeriod,
+    reportingPeriodLabel: periodMeta.label,
+    monthlyFixedOverhead: params.monthlyFixedOverhead ?? 180000,
+    taxRatePct: params.taxRatePct ?? 10,
+    products: params.products ?? [
       {
         id: 'prod_1',
         name: 'Core Flagship Item',
@@ -1074,7 +1447,7 @@ export function createDefaultWorkspace(): SmartWorkspaceData {
         allocatedOverhead: 30000,
       },
     ],
-    scenarios: [
+    scenarios: params.scenarios ?? [
       {
         id: 'scen_1',
         name: '+10% Price Lift',
@@ -1092,14 +1465,150 @@ export function createDefaultWorkspace(): SmartWorkspaceData {
         overheadChangePct: 5,
       },
     ],
-    updatedAt: new Date().toISOString(),
+    priceOptions: params.priceOptions ?? createDefaultPriceOptions(),
+    savedCalculations: params.savedCalculations ?? [],
+    createdAt: nowIso,
+    updatedAt: nowIso,
   };
+}
+
+export function syncWorkspaceWithProject(
+  workspace: SmartWorkspaceData,
+  projectId?: string
+): SmartWorkspaceData {
+  const projects =
+    Array.isArray(workspace.projects) && workspace.projects.length > 0
+      ? workspace.projects
+      : [
+          createProjectFromWorkspaceTemplate({
+            id: workspace.activeProjectId ?? 'proj_default',
+            name: workspace.businessName || 'Primary Business Project',
+            businessName: workspace.businessName,
+            currency: workspace.currency === 'USD' ? 'USD' : 'NGN',
+            reportingPeriod: workspace.reportingPeriod,
+            reportingPeriodLabel: workspace.reportingPeriodLabel,
+            monthlyFixedOverhead: workspace.monthlyFixedOverhead,
+            taxRatePct: workspace.taxRatePct,
+            products: workspace.products,
+            scenarios: workspace.scenarios,
+            priceOptions: workspace.priceOptions,
+            savedCalculations: workspace.savedCalculations,
+          }),
+        ];
+
+  const targetId = projectId ?? workspace.activeProjectId;
+  const active = projects.find((p) => p.id === targetId) ?? projects[0];
+  const activeCurrency: SupportedCurrency = active.currency === 'USD' ? 'USD' : 'NGN';
+
+  return {
+    ...workspace,
+    activeProjectId: active.id,
+    projects,
+    businessName: active.businessName,
+    currency: activeCurrency,
+    reportingPeriod: active.reportingPeriod,
+    reportingPeriodLabel: active.reportingPeriodLabel,
+    monthlyFixedOverhead: active.monthlyFixedOverhead,
+    taxRatePct: active.taxRatePct,
+    products: active.products,
+    scenarios: active.scenarios,
+    priceOptions: active.priceOptions,
+    savedCalculations: active.savedCalculations,
+  };
+}
+
+export function createDefaultWorkspace(): SmartWorkspaceData {
+  const starterProject = createProjectFromWorkspaceTemplate({
+    id: 'proj_default',
+    name: 'Primary Operations Plan',
+    currency: 'NGN',
+  });
+  return syncWorkspaceWithProject(
+    {
+      businessName: starterProject.businessName,
+      currency: starterProject.currency,
+      reportingPeriod: starterProject.reportingPeriod,
+      reportingPeriodLabel: starterProject.reportingPeriodLabel,
+      monthlyFixedOverhead: starterProject.monthlyFixedOverhead,
+      taxRatePct: starterProject.taxRatePct,
+      products: starterProject.products,
+      scenarios: starterProject.scenarios,
+      priceOptions: starterProject.priceOptions,
+      savedCalculations: starterProject.savedCalculations,
+      activeProjectId: starterProject.id,
+      projects: [starterProject],
+      updatedAt: starterProject.updatedAt,
+    },
+    starterProject.id
+  );
+}
+
+export function normalizeWorkspaceData(
+  raw: SmartWorkspaceData | null | undefined
+): SmartWorkspaceData {
+  if (!raw || typeof raw !== 'object') {
+    return createDefaultWorkspace();
+  }
+  const hasProjects = Array.isArray(raw.projects) && raw.projects.length > 0;
+  if (!hasProjects) {
+    return syncWorkspaceWithProject(
+      {
+        ...raw,
+        currency: raw.currency === 'USD' ? 'USD' : 'NGN',
+        priceOptions:
+          Array.isArray(raw.priceOptions) && raw.priceOptions.length > 0
+            ? raw.priceOptions
+            : createDefaultPriceOptions(),
+        savedCalculations: Array.isArray(raw.savedCalculations) ? raw.savedCalculations : [],
+      },
+      raw.activeProjectId
+    );
+  }
+  const normalizedProjects = raw.projects!.map((proj, idx) => {
+    const periodMeta = getReportingPeriodMeta(proj.reportingPeriod, proj.reportingPeriodLabel);
+    const projectCurrency: SupportedCurrency =
+      proj.currency === 'USD' ? 'USD' : proj.currency === 'NGN' ? 'NGN' : raw.currency === 'USD' ? 'USD' : 'NGN';
+    return {
+      ...proj,
+      id: proj.id || `proj_${idx + 1}`,
+      name: proj.name || `Project ${idx + 1}`,
+      businessName: proj.businessName || raw.businessName || 'My Business Workspace',
+      currency: projectCurrency,
+      reportingPeriod: periodMeta.id,
+      reportingPeriodLabel: periodMeta.label,
+      products: Array.isArray(proj.products) ? proj.products : [],
+      scenarios: Array.isArray(proj.scenarios) ? proj.scenarios : [],
+      priceOptions:
+        Array.isArray(proj.priceOptions) && proj.priceOptions.length > 0
+          ? proj.priceOptions
+          : createDefaultPriceOptions(),
+      savedCalculations: Array.isArray(proj.savedCalculations)
+        ? proj.savedCalculations.map((item) => ({
+            ...item,
+            currency: (item.currency === 'USD' ? 'USD' : 'NGN') as SupportedCurrency,
+          }))
+        : [],
+      createdAt: proj.createdAt || raw.updatedAt || new Date().toISOString(),
+      updatedAt: proj.updatedAt || raw.updatedAt || new Date().toISOString(),
+    };
+  });
+  return syncWorkspaceWithProject(
+    {
+      ...raw,
+      projects: normalizedProjects,
+    },
+    raw.activeProjectId
+  );
 }
 
 export function computeWorkspaceAnalytics(
   workspace: SmartWorkspaceData
 ): WorkspaceAnalytics {
   const safeProducts = Array.isArray(workspace.products) ? workspace.products : [];
+  const periodMeta = getReportingPeriodMeta(
+    workspace.reportingPeriod,
+    workspace.reportingPeriodLabel
+  );
   const totalRevenue = safeProducts.reduce(
     (sum, p) => sum + Math.max(0, p.sellingPrice) * Math.max(0, p.monthlyUnits),
     0
@@ -1225,7 +1734,65 @@ export function computeWorkspaceAnalytics(
       })
   );
 
+  const safePriceOptions = Array.isArray(workspace.priceOptions)
+    ? workspace.priceOptions
+    : [];
+  const priceOptionComparisons: PriceOptionComparisonMetric[] = safePriceOptions.map((opt) => {
+    const sellingPrice = Math.max(0, opt.sellingPrice);
+    const unitCost = Math.max(0, opt.unitCost);
+    const expectedUnits = Math.max(0, opt.expectedUnits);
+    const fixedOverhead = Math.max(0, opt.fixedOverhead);
+    const revenue = sellingPrice * expectedUnits;
+    const cogs = unitCost * expectedUnits;
+    const totalExpenses = cogs + fixedOverhead;
+    const gross = revenue - cogs;
+    const preTax = revenue - totalExpenses;
+    const tax = preTax > 0 ? preTax * taxRate : 0;
+    const afterTax = preTax - tax;
+    const gMarginPct = revenue > 0 ? (gross / revenue) * 100 : 0;
+    const nMarginPct = revenue > 0 ? (afterTax / revenue) * 100 : 0;
+    const profitPerUnit = sellingPrice - unitCost;
+
+    return {
+      id: opt.id,
+      label: opt.label,
+      sellingPrice,
+      unitCost,
+      expectedUnits,
+      fixedOverhead,
+      revenue,
+      cogs,
+      totalExpenses,
+      grossProfit: gross,
+      netProfitBeforeTax: preTax,
+      estimatedTax: tax,
+      netProfitAfterTax: afterTax,
+      grossMarginPct: gMarginPct,
+      netMarginPct: nMarginPct,
+      profitPerUnit,
+    };
+  });
+
+  const bestOption = [...priceOptionComparisons].sort(
+    (a, b) => b.netProfitAfterTax - a.netProfitAfterTax
+  )[0];
+
+  const mult = periodMeta.multiplier;
+
+  const activeProj =
+    workspace.projects?.find((p) => p.id === workspace.activeProjectId) ?? workspace.projects?.[0];
+  const analyticsCurrency: SupportedCurrency =
+    activeProj?.currency === 'USD'
+      ? 'USD'
+      : workspace.currency === 'USD'
+        ? 'USD'
+        : 'NGN';
+
   return {
+    currency: analyticsCurrency,
+    reportingPeriod: periodMeta.id,
+    reportingPeriodLabel: periodMeta.label,
+    periodMultiplier: mult,
     summary: {
       totalMonthlyRevenue: totalRevenue,
       totalMonthlyCogs: totalCogs,
@@ -1238,10 +1805,16 @@ export function computeWorkspaceAnalytics(
       netProfitAfterTax,
       netMarginPct,
       totalUnitsSold,
+      periodRevenue: totalRevenue * mult,
+      periodExpenses: totalMonthlyExpenses * mult,
+      periodGrossProfit: grossProfit * mult,
+      periodNetProfitAfterTax: netProfitAfterTax * mult,
     },
     productPerformance,
     topProfitProduct: sortedByProfit[0]?.name ?? null,
     lowestMarginProduct: sortedByMargin[0]?.name ?? null,
     scenarioComparisons: [baselineScenario, ...extraScenarios],
+    priceOptionComparisons,
+    bestPriceOption: bestOption?.label ?? null,
   };
 }

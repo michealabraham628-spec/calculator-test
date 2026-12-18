@@ -75,6 +75,15 @@ const TOOL_FIELDS: Record<FinancialToolId, FieldSpec[]> = {
     { key: 'months', label: 'Target Timeframe', defaultValue: '12', unit: 'months' },
     { key: 'annualRate', label: 'Annual Interest Rate', defaultValue: '8', unit: 'percent' },
   ],
+  profit_margin: [
+    { key: 'sellingPrice', label: 'Revenue / Selling Price', defaultValue: '6000', unit: 'currency' },
+    { key: 'costPrice', label: 'Cost of Goods / Cost Price', defaultValue: '4000', unit: 'currency' },
+    { key: 'operatingExpenses', label: 'Operating Expenses (Optional)', defaultValue: '0', unit: 'currency' },
+  ],
+  markup: [
+    { key: 'costPrice', label: 'Cost Price', defaultValue: '4000', unit: 'currency' },
+    { key: 'markupPct', label: 'Markup Percentage', defaultValue: '50', unit: 'percent' },
+  ],
   profit_margin_markup: [
     { key: 'costPrice', label: 'Cost Price', defaultValue: '4000', unit: 'currency' },
     { key: 'sellingPrice', label: 'Selling Price', defaultValue: '6000', unit: 'currency' },
@@ -94,6 +103,11 @@ function buildDefaults(toolId: FinancialToolId): Record<string, string> {
   return out;
 }
 
+function normalizeFinancialToolId(id?: FinancialToolId): FinancialToolId {
+  if (!id) return 'compound_interest';
+  return id === 'profit_margin_markup' ? 'profit_margin' : id;
+}
+
 export function FinancialSuitePanel({
   plan,
   currency,
@@ -103,8 +117,8 @@ export function FinancialSuitePanel({
   onOpenAuth,
   onSavedCalculation,
 }: FinancialSuitePanelProps) {
-  const [activeTool, setActiveTool] = useState<FinancialToolId>(
-    initialToolId ?? 'compound_interest'
+  const [activeTool, setActiveTool] = useState<FinancialToolId>(() =>
+    normalizeFinancialToolId(initialToolId)
   );
   const [inputsByTool, setInputsByTool] = useState<
     Record<FinancialToolId, Record<string, string>>
@@ -113,10 +127,13 @@ export function FinancialSuitePanel({
     investment_return: buildDefaults('investment_return'),
     advanced_loan: buildDefaults('advanced_loan'),
     savings_goal: buildDefaults('savings_goal'),
+    profit_margin: buildDefaults('profit_margin'),
+    markup: buildDefaults('markup'),
     profit_margin_markup: buildDefaults('profit_margin_markup'),
     break_even: buildDefaults('break_even'),
   }));
   const [saveToHistory, setSaveToHistory] = useState(true);
+  const [calcCurrency, setCalcCurrency] = useState<SupportedCurrency>(currency);
   const [isCalculating, setIsCalculating] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [result, setResult] = useState<Extract<ToolEvaluationResult, { ok: true }> | null>(
@@ -124,18 +141,25 @@ export function FinancialSuitePanel({
   );
 
   useEffect(() => {
+    setCalcCurrency(currency);
+    setResult(null);
+    setError(null);
+  }, [currency]);
+
+  useEffect(() => {
     if (initialToolId) {
-      setActiveTool(initialToolId);
+      setActiveTool(normalizeFinancialToolId(initialToolId));
       setResult(null);
       setError(null);
     }
   }, [initialToolId]);
 
   const canAccess = plan === 'pro' || plan === 'business';
-  const currentMeta = FINANCIAL_TOOL_META.find((m) => m.id === activeTool)!;
+  const currentMeta =
+    FINANCIAL_TOOL_META.find((m) => m.id === activeTool) ?? FINANCIAL_TOOL_META[0];
   const fields = TOOL_FIELDS[activeTool];
   const activeInputs = inputsByTool[activeTool];
-  const currencySymbol = currency === 'NGN' ? '₦' : '$';
+  const currencySymbol = calcCurrency === 'NGN' ? '₦' : '$';
 
   const handleFieldChange = (key: string, value: string) => {
     setInputsByTool((prev) => ({
@@ -164,7 +188,7 @@ export function FinancialSuitePanel({
       const payload = await evaluateFinancialToolOnServer({
         toolId: activeTool,
         inputs: activeInputs,
-        currency,
+        currency: calcCurrency,
         saveToHistory,
       });
       setResult(payload);
@@ -210,7 +234,7 @@ export function FinancialSuitePanel({
           )}
         </div>
 
-        <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-2">
+        <div className="grid grid-cols-2 sm:grid-cols-4 lg:grid-cols-7 gap-2">
           {FINANCIAL_TOOL_META.map((tool) => {
             const isSelected = activeTool === tool.id;
             return (
@@ -255,6 +279,34 @@ export function FinancialSuitePanel({
             </div>
             <p className="text-xs text-slate-600 dark:text-slate-400">
               {currentMeta.description}
+            </p>
+          </div>
+
+          <div className="space-y-1.5 pb-2 border-b border-slate-100 dark:border-slate-800">
+            <div className="flex items-center justify-between gap-2">
+              <label
+                htmlFor="fin-calc-currency"
+                className="text-xs font-medium text-slate-700 dark:text-slate-300"
+              >
+                Calculation Currency
+              </label>
+              <select
+                id="fin-calc-currency"
+                value={calcCurrency}
+                onChange={(e) => {
+                  const next = e.target.value === 'USD' ? 'USD' : 'NGN';
+                  setCalcCurrency(next);
+                  setResult(null);
+                  setError(null);
+                }}
+                className="h-8 px-2.5 text-xs font-semibold bg-white dark:bg-slate-950 border border-slate-200 dark:border-slate-700 rounded-lg text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-blue-600"
+              >
+                <option value="NGN">NGN (₦)</option>
+                <option value="USD">USD ($)</option>
+              </select>
+            </div>
+            <p className="text-[11px] text-slate-500 dark:text-slate-400">
+              No automatic NGN ↔ USD conversion.
             </p>
           </div>
 
@@ -369,7 +421,7 @@ export function FinancialSuitePanel({
                 Pro Financial Suite &amp; PDF Reports
               </h4>
               <p className="text-xs text-slate-600 dark:text-slate-400 leading-relaxed">
-                Upgrade to Pro ({PLANS.pro.prices[currency].label}/month) or Business ({PLANS.business.prices[currency].label}/month) to evaluate all 6 financial calculators, inspect step-by-step formula explanations, and download formatted PDF calculation reports.
+                Upgrade to Pro ({PLANS.pro.prices[currency].label}/month) or Business ({PLANS.business.prices[currency].label}/month) to evaluate all 7 advanced financial calculators, inspect input-by-input formula breakdowns, and download formatted PDF calculation reports.
               </p>
               <button
                 type="button"
@@ -395,6 +447,9 @@ export function FinancialSuitePanel({
                   <div className="inline-flex items-center gap-1.5 text-xs font-semibold text-emerald-600 dark:text-emerald-400">
                     <CheckCircle2 className="w-3.5 h-3.5" aria-hidden="true" />
                     <span>Verified Calculation</span>
+                    <span className="ml-1 font-mono text-[11px] font-semibold text-slate-600 dark:text-slate-300">
+                      · {result.currency} ({result.currency === 'NGN' ? '₦' : '$'})
+                    </span>
                   </div>
                   <h4 className="text-base font-bold text-slate-900 dark:text-white">
                     {result.title}
@@ -426,30 +481,58 @@ export function FinancialSuitePanel({
                 </div>
               )}
 
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                {result.metrics.map((metric) => (
-                  <div
-                    key={metric.label}
-                    className={`rounded-xl border p-3.5 ${
-                      metric.highlight
-                        ? 'border-blue-200 dark:border-blue-900/60 bg-blue-50/40 dark:bg-blue-950/20'
-                        : 'border-slate-200 dark:border-slate-800 bg-slate-50/60 dark:bg-slate-950/50'
-                    }`}
-                  >
-                    <p className="text-[11px] text-slate-500 dark:text-slate-400">
-                      {metric.label}
-                    </p>
-                    <p className="font-mono text-lg font-bold tabular-nums text-slate-900 dark:text-white mt-0.5">
-                      {metric.value}
-                    </p>
-                  </div>
-                ))}
+              <div className="space-y-2">
+                <p className="text-xs font-semibold text-slate-900 dark:text-white">
+                  Final Result &amp; Key Metrics
+                </p>
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                  {result.metrics.map((metric) => (
+                    <div
+                      key={metric.label}
+                      className={`rounded-xl border p-3.5 ${
+                        metric.highlight
+                          ? 'border-blue-200 dark:border-blue-900/60 bg-blue-50/40 dark:bg-blue-950/20'
+                          : 'border-slate-200 dark:border-slate-800 bg-slate-50/60 dark:bg-slate-950/50'
+                      }`}
+                    >
+                      <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                        {metric.label}
+                      </p>
+                      <p className="font-mono text-lg font-bold tabular-nums text-slate-900 dark:text-white mt-0.5">
+                        {metric.value}
+                      </p>
+                    </div>
+                  ))}
+                </div>
               </div>
+
+              {result.enteredValues.length > 0 && (
+                <div className="space-y-2 pt-2 border-t border-slate-100 dark:border-slate-800">
+                  <p className="text-xs font-semibold text-slate-900 dark:text-white">
+                    Input Values
+                  </p>
+                  <div className="grid grid-cols-2 sm:grid-cols-3 gap-2">
+                    {result.enteredValues.map((item) => (
+                      <div
+                        key={item.label}
+                        className="rounded-lg border border-slate-200 dark:border-slate-800 bg-slate-50/60 dark:bg-slate-950/40 px-3 py-2"
+                      >
+                        <p className="text-[11px] text-slate-500 dark:text-slate-400 truncate">
+                          {item.label}
+                        </p>
+                        <p className="font-mono text-xs font-semibold tabular-nums text-slate-900 dark:text-white mt-0.5">
+                          {item.value}
+                        </p>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              )}
 
               {result.breakdown.length > 0 && (
                 <div className="space-y-2 pt-2 border-t border-slate-100 dark:border-slate-800">
                   <p className="text-xs font-semibold text-slate-900 dark:text-white">
-                    Schedule &amp; Breakdown
+                    Calculation Breakdown
                   </p>
                   <div className="divide-y divide-slate-100 dark:divide-slate-800 text-xs">
                     {result.breakdown.map((row) => (
@@ -478,7 +561,7 @@ export function FinancialSuitePanel({
 
               <div className="space-y-2 pt-3 border-t border-slate-100 dark:border-slate-800">
                 <p className="text-xs font-semibold text-slate-900 dark:text-white">
-                  Detailed Formula Explanation
+                  Formula Used &amp; Explanation
                 </p>
                 <div className="rounded-lg bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 px-3 py-2 font-mono text-xs text-blue-700 dark:text-blue-400 overflow-x-auto">
                   {result.formula}

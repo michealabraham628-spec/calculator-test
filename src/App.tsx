@@ -11,10 +11,13 @@ import { GraphPanel } from './components/GraphPanel';
 import { Header, type ActiveTab } from './components/Header';
 import { HistoryPanel } from './components/HistoryPanel';
 import { HomeView, type CalculatorLaunchTarget } from './components/HomeView';
+import { InfoModal } from './components/InfoModal';
 import { LimitBanner } from './components/LimitBanner';
 import { PlansView } from './components/PlansView';
 import { ThemeToggle } from './components/ThemeToggle';
 import { UpgradeModal } from './components/UpgradeModal';
+import { useI18n } from './contexts/LanguageContext';
+import type { InfoPageId } from './utils/i18n';
 import { shouldDisplayAds, type EntitlementStatus } from './utils/adsterra';
 import {
   buildCalculationExplanation,
@@ -42,6 +45,7 @@ import {
 import {
   cancelPaystackSubscription,
   clearCloudHistory,
+  deleteCloudHistoryItem,
   evaluateCalculationOnServer,
   exchangeAuthTokens,
   fetchAuthSession,
@@ -59,14 +63,18 @@ import {
   type RuntimePublicConfig,
 } from './utils/paystackClient';
 import {
+  FREE_HISTORY_LIMIT,
   PLANS,
   STORAGE_KEYS,
   capHistoryForPlan,
+  getConfiguredPlanPriceLabel,
+  getDisplaySubscriptionInfo,
   getPlanStatusSummary,
   isPlanLimitReached,
   type HistoryItem,
   type PaidPlanId,
   type PlanId,
+  type SubscriptionState,
   type SupportedCurrency,
 } from './utils/plans';
 
@@ -133,7 +141,9 @@ function formatHistoryTime(iso: string): string {
 }
 
 export default function App() {
+  const { t, fmt } = useI18n();
   const [activeTab, setActiveTab] = useState<ActiveTab>('home');
+  const [infoPage, setInfoPage] = useState<InfoPageId | null>(null);
   const [launchPreset, setLaunchPreset] = useState<CalculatorLaunchPreset | null>(null);
   const [isDark, setIsDark] = useState<boolean>(readStoredTheme);
 
@@ -142,6 +152,9 @@ export default function App() {
   const [plan, setPlan] = useState<PlanId>('free');
   const [used, setUsed] = useState<number>(0);
   const [history, setHistory] = useState<HistoryItem[]>(() => readStoredFreeHistory(null));
+  const [totalSavedCount, setTotalSavedCount] = useState<number | null>(null);
+  const [historySaveBlocked, setHistorySaveBlocked] = useState<boolean>(false);
+  const [deletingHistoryId, setDeletingHistoryId] = useState<string | null>(null);
   const [workspaceSection, setWorkspaceSection] = useState<'calculator' | 'financial' | 'business'>('calculator');
   const [selectedFinancialTool, setSelectedFinancialTool] = useState<FinancialToolId | undefined>(undefined);
   const [selectedBusinessTool, setSelectedBusinessTool] = useState<BusinessToolId | undefined>(undefined);
@@ -159,6 +172,9 @@ export default function App() {
   const [runtimeConfig, setRuntimeConfig] = useState<RuntimePublicConfig | null>(null);
   const [subscriptionRecord, setSubscriptionRecord] =
     useState<PaystackSubscriptionRecord | null>(null);
+  const [serverSubscriptionState, setServerSubscriptionState] =
+    useState<SubscriptionState | null>(null);
+  const [serverExpiredAt, setServerExpiredAt] = useState<string | null>(null);
   const [dashboardData, setDashboardData] = useState<DashboardResponse | null>(null);
   const [dashboardLoading, setDashboardLoading] = useState<boolean>(false);
   const [entitlementStatus, setEntitlementStatus] =
@@ -184,7 +200,11 @@ export default function App() {
 
   const [modalOpen, setModalOpen] = useState<boolean>(false);
   const [modalReason, setModalReason] = useState<
-    'limit_reached' | 'manual' | 'scientific_locked' | 'graphing_locked'
+    | 'limit_reached'
+    | 'history_limit_reached'
+    | 'manual'
+    | 'scientific_locked'
+    | 'graphing_locked'
   >('manual');
   const [authModalOpen, setAuthModalOpen] = useState<boolean>(false);
   const [authModalMode, setAuthModalMode] = useState<AuthModalMode>('login');
@@ -218,16 +238,16 @@ export default function App() {
   }, [isDark]);
 
   useEffect(() => {
-    if (authUser && (plan === 'pro' || plan === 'business')) return;
+    if (authUser) return;
     try {
       localStorage.setItem(
-        getFreeHistoryStorageKey(authUser?.id ?? null),
+        getFreeHistoryStorageKey(null),
         JSON.stringify(capHistoryForPlan(history, 'free'))
       );
     } catch {
       // ignore storage write error
     }
-  }, [history, authUser, plan]);
+  }, [history, authUser]);
 
   const syncSessionAndDashboard = useCallback(async (attempt = 0) => {
     try {
@@ -247,6 +267,8 @@ export default function App() {
       setPlan(sess.effectivePlan);
       setUsed(sess.usage.used);
       setSubscriptionRecord(sess.subscription);
+      setServerSubscriptionState(sess.subscriptionState ?? null);
+      setServerExpiredAt(sess.expiredAt ?? null);
       setEntitlementStatus(verifiedFlag ? 'verified' : 'error');
       setAdEligible(
         verifiedFlag && serverAdEligible && sess.effectivePlan === 'free'
@@ -258,24 +280,40 @@ export default function App() {
         setCurrency(sess.detectedCurrency ?? cfg.detectedCurrency);
       }
 
-      if (sess.authenticated && (sess.effectivePlan === 'pro' || sess.effectivePlan === 'business')) {
+      if (sess.authenticated && sess.user) {
         try {
-          const cloud = await fetchCloudHistory();
-          setHistory(
-            cloud.calculations.map((item) => ({
-              id: item.id,
-              expression: item.expression,
-              result: item.result,
-              timestamp: formatHistoryTime(item.createdAt),
-            }))
+          const cloud = await fetchCloudHistory(
+            sess.effectivePlan === 'free' ? FREE_HISTORY_LIMIT : null
           );
+          setHistory(
+            capHistoryForPlan(
+              cloud.calculations.map((item) => ({
+                id: item.id,
+                expression: item.expression,
+                result: item.result,
+                timestamp: formatHistoryTime(item.createdAt),
+              })),
+              sess.effectivePlan
+            )
+          );
+          setTotalSavedCount(
+            typeof cloud.totalSaved === 'number'
+              ? cloud.totalSaved
+              : sess.history?.totalSaved ?? cloud.calculations.length
+          );
+          setHistorySaveBlocked(false);
         } catch {
-          // ignore if cloud history temporarily unavailable
+          if (sess.effectivePlan === 'free') {
+            const fallback = readStoredFreeHistory(sess.user.id);
+            setHistory(fallback);
+            setTotalSavedCount(sess.history?.totalSaved ?? fallback.length);
+          }
         }
-      } else if (sess.authenticated && sess.user) {
-        setHistory(readStoredFreeHistory(sess.user.id));
       } else {
-        setHistory(readStoredFreeHistory(null));
+        const guest = readStoredFreeHistory(null);
+        setHistory(guest);
+        setTotalSavedCount(guest.length);
+        setHistorySaveBlocked(false);
       }
 
       setStatusNotice((prev) =>
@@ -322,21 +360,27 @@ export default function App() {
       setPlan(data.effectivePlan);
       setUsed(data.usage.used);
       setSubscriptionRecord(data.subscription);
+      setServerSubscriptionState(data.subscriptionState ?? null);
+      setServerExpiredAt(data.expiredAt ?? null);
       setCurrency(data.profile.preferredCurrency);
       setEntitlementStatus(verifiedFlag ? 'verified' : 'error');
       setAdEligible(
         verifiedFlag && serverAdEligible && data.effectivePlan === 'free'
       );
-      if (data.calculations.length > 0) {
-        setHistory(
+      setHistory(
+        capHistoryForPlan(
           data.calculations.map((item) => ({
             id: item.id,
             expression: item.expression,
             result: item.result,
             timestamp: formatHistoryTime(item.createdAt),
-          }))
-        );
-      }
+          })),
+          data.effectivePlan
+        )
+      );
+      setTotalSavedCount(
+        data.history?.totalSaved ?? data.calculations.length
+      );
     } catch {
       setDashboardData(null);
       setAdEligible(false);
@@ -353,11 +397,17 @@ export default function App() {
         setPlan(res.planId);
         setUsed(0);
         setSubscriptionRecord(res.subscription);
+        setServerSubscriptionState(
+          res.subscriptionState ??
+            (res.planId === 'business' ? 'business_active' : 'pro_active')
+        );
+        setServerExpiredAt(null);
         setAdEligible(false);
         setStatusNotice({
           tone: 'success',
           message: `Paystack payment verified. ${PLANS[res.planId].name} (${res.currency}) is now active.`,
         });
+        setActiveTab((prev) => (prev === 'home' ? 'dashboard' : prev));
         await syncSessionAndDashboard();
         await loadDashboard();
       } catch (err) {
@@ -510,6 +560,12 @@ export default function App() {
       dashboardPlan: dashboardData?.effectivePlan ?? null,
     });
 
+  const subscriptionInfo = getDisplaySubscriptionInfo(
+    subscriptionRecord,
+    plan,
+    serverSubscriptionState,
+    serverExpiredAt
+  );
   const canUseScientific = plan === 'pro' || plan === 'business';
   const effectiveScientificMode = canUseScientific && scientificMode;
   const effectiveGraphOpen = canUseScientific && showGraph;
@@ -535,6 +591,7 @@ export default function App() {
   const openUpgradeModal = (
     reason:
       | 'limit_reached'
+      | 'history_limit_reached'
       | 'manual'
       | 'scientific_locked'
       | 'graphing_locked' = 'manual'
@@ -840,14 +897,30 @@ export default function App() {
           })
       );
 
-      const newItem: HistoryItem = serverRes.savedCalculation
-        ? {
+      if (typeof serverRes.totalSaved === 'number') {
+        setTotalSavedCount(serverRes.totalSaved);
+      }
+
+      if (authUser) {
+        if (serverRes.savedCalculation) {
+          const savedItem: HistoryItem = {
             id: serverRes.savedCalculation.id,
             expression: serverRes.savedCalculation.expression,
             result: serverRes.savedCalculation.result,
             timestamp: formatHistoryTime(serverRes.savedCalculation.createdAt),
-          }
-        : {
+          };
+          setHistory((prev) =>
+            capHistoryForPlan([savedItem, ...prev], serverRes.effectivePlan)
+          );
+          setHistorySaveBlocked(false);
+        } else if (serverRes.historySaveBlocked || serverRes.historyLimitReached) {
+          // Do NOT overwrite or drop any of the user's 10 saved records
+          setHistorySaveBlocked(true);
+        }
+      } else {
+        // Guest Free history: enforce 10-record cap without silently deleting/overwriting slot 10
+        if (history.length < FREE_HISTORY_LIMIT) {
+          const guestItem: HistoryItem = {
             id: `${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
             expression: exprToEval,
             result: serverRes.formatted,
@@ -856,10 +929,15 @@ export default function App() {
               minute: '2-digit',
             }),
           };
-
-      setHistory((prev) =>
-        capHistoryForPlan([newItem, ...prev], serverRes.effectivePlan)
-      );
+          const next = [guestItem, ...history];
+          setHistory(next);
+          setTotalSavedCount(next.length);
+          setHistorySaveBlocked(false);
+        } else {
+          setHistorySaveBlocked(true);
+          setTotalSavedCount(history.length);
+        }
+      }
 
       if (isPlanLimitReached(serverRes.effectivePlan, serverRes.usage.used)) {
         openUpgradeModal('limit_reached');
@@ -897,9 +975,62 @@ export default function App() {
     );
   };
 
+  const handleDeleteHistoryItem = async (id: string) => {
+    if (deletingHistoryId) return;
+    if (authUser) {
+      setDeletingHistoryId(id);
+      try {
+        const res = await deleteCloudHistoryItem(id);
+        setTotalSavedCount(res.totalSaved);
+        setHistorySaveBlocked(false);
+        setHistory((prev) => prev.filter((item) => item.id !== id));
+        if (
+          res.historyLimit !== null &&
+          res.totalSaved >= res.historyLimit
+        ) {
+          const cloud = await fetchCloudHistory(res.historyLimit);
+          setHistory(
+            capHistoryForPlan(
+              cloud.calculations.map((item) => ({
+                id: item.id,
+                expression: item.expression,
+                result: item.result,
+                timestamp: formatHistoryTime(item.createdAt),
+              })),
+              plan
+            )
+          );
+          if (typeof cloud.totalSaved === 'number') {
+            setTotalSavedCount(cloud.totalSaved);
+          }
+        }
+      } catch (err) {
+        setStatusNotice({
+          tone: 'error',
+          message:
+            err instanceof Error
+              ? err.message
+              : 'Unable to delete saved calculation.',
+        });
+      } finally {
+        setDeletingHistoryId(null);
+      }
+      return;
+    }
+
+    setHistory((prev) => {
+      const next = prev.filter((item) => item.id !== id);
+      setTotalSavedCount(next.length);
+      return next;
+    });
+    setHistorySaveBlocked(false);
+  };
+
   const handleClearHistory = async () => {
     setHistory([]);
-    if (authUser && (plan === 'pro' || plan === 'business')) {
+    setTotalSavedCount(0);
+    setHistorySaveBlocked(false);
+    if (authUser) {
       try {
         await clearCloudHistory();
       } catch {
@@ -910,12 +1041,17 @@ export default function App() {
 
   const startPaystackCheckout = async (nextPlan: PaidPlanId) => {
     setCheckoutError(null);
+    setStatusNotice(null);
     if (!authUser) {
       setPendingUpgradePlan(nextPlan);
       setModalOpen(false);
       openAuthModal(
         'login',
-        `Sign in or register to subscribe to ${PLANS[nextPlan].name} (${PLANS[nextPlan].prices[currency].label}/mo).`
+        `Sign in or register to subscribe to ${PLANS[nextPlan].name} (${getConfiguredPlanPriceLabel(
+          nextPlan,
+          currency,
+          runtimeConfig?.plans
+        )}/mo).`
       );
       return;
     }
@@ -930,9 +1066,15 @@ export default function App() {
       });
       window.location.assign(authorizationUrl);
     } catch (err) {
-      setCheckoutError(
-        err instanceof Error ? err.message : 'Unable to start Paystack checkout.'
-      );
+      const msg =
+        err instanceof Error ? err.message : 'Unable to start Paystack checkout.';
+      setCheckoutError(msg);
+      if (activeTab !== 'plans' && !modalOpen) {
+        setStatusNotice({
+          tone: 'error',
+          message: msg,
+        });
+      }
     } finally {
       setSubmittingPlan(null);
     }
@@ -964,9 +1106,13 @@ export default function App() {
     const res = await cancelPaystackSubscription();
     setSubscriptionRecord(res.subscription);
     setPlan(res.effectivePlan);
+    setServerSubscriptionState(res.subscriptionState ?? null);
+    setServerExpiredAt(res.expiredAt ?? null);
     setStatusNotice({
       tone: 'success',
-      message: 'Auto-renewal has been cancelled. Your current period remains active until expiry.',
+      message: res.isSubscriptionExpired
+        ? 'Your paid subscription has been cancelled. Your saved data remains preserved.'
+        : 'Auto-renewal has been cancelled. Your current period remains active until expiry.',
     });
     await loadDashboard();
   };
@@ -978,11 +1124,17 @@ export default function App() {
     setAuthUser(null);
     setDashboardData(null);
     setSubscriptionRecord(null);
-    setHistory(readStoredFreeHistory(null));
+    setServerSubscriptionState(null);
+    setServerExpiredAt(null);
+    const guest = readStoredFreeHistory(null);
+    setHistory(guest);
+    setTotalSavedCount(guest.length);
+    setHistorySaveBlocked(false);
+    setActiveTab('home');
     await syncSessionAndDashboard();
     setStatusNotice({
       tone: 'success',
-      message: 'Signed out cleanly.',
+      message: t.notices.signedOut,
     });
   };
 
@@ -1004,18 +1156,19 @@ export default function App() {
       await startPaystackCheckout(targetPlan);
       return;
     }
+    setActiveTab('home');
     if (options?.isNewRegistration) {
-      setActiveTab('dashboard');
       setStatusNotice({
         tone: 'success',
-        message: 'Account created. Welcome to your dashboard.',
+        message: t.notices.accountCreated,
       });
-      await loadDashboard();
-      return;
+    } else {
+      setStatusNotice({
+        tone: 'success',
+        message: t.notices.signedIn,
+      });
     }
-    if (activeTab === 'dashboard') {
-      await loadDashboard();
-    }
+    window.scrollTo({ top: 0, behavior: 'auto' });
   };
 
   return (
@@ -1024,11 +1177,16 @@ export default function App() {
         activeTab={activeTab}
         onSelectTab={handleSelectTab}
         plan={plan}
+        subscriptionInfo={subscriptionInfo}
         authUser={authUser}
-        onOpenAuth={() => openAuthModal('login')}
-        onOpenUpgrade={() =>
-          openUpgradeModal(isBlocked ? 'limit_reached' : 'manual')
-        }
+        currency={currency}
+        runtimeConfig={runtimeConfig}
+        isDark={isDark}
+        onSetTheme={(dark) => setIsDark(dark)}
+        onCurrencyChange={handleCurrencyChange}
+        onOpenAuth={(mode, subtitle) => openAuthModal(mode ?? 'login', subtitle)}
+        onSelectPaidPlan={(planId) => startPaystackCheckout(planId)}
+        onLogout={handleLogout}
       />
 
       <main
@@ -1038,6 +1196,21 @@ export default function App() {
             : 'flex-1 w-full max-w-[1160px] mx-auto px-3 sm:px-8 py-3 sm:py-5'
         }
       >
+        {isVerifyingPaystack && (
+          <div
+            role="status"
+            className={`${
+              activeTab === 'home'
+                ? 'max-w-[1160px] mx-auto px-4 sm:px-8 pt-4'
+                : ''
+            }`}
+          >
+            <div className="mb-4 rounded-xl border border-blue-200 dark:border-blue-900/60 bg-white dark:bg-slate-900 px-4 py-3 text-xs font-medium text-blue-700 dark:text-blue-300">
+              {t.notices.paymentVerifying}
+            </div>
+          </div>
+        )}
+
         {statusNotice && (
           <div
             role="status"
@@ -1062,13 +1235,13 @@ export default function App() {
                     onClick={() => syncSessionAndDashboard(0)}
                     className="px-2.5 py-1 text-[11px] font-medium rounded-md border border-rose-200 dark:border-rose-800 hover:bg-rose-50 dark:hover:bg-rose-950/40"
                   >
-                    Retry
+                    {t.notices.retry}
                   </button>
                 )}
                 <button
                   type="button"
                   onClick={() => setStatusNotice(null)}
-                  aria-label="Dismiss notification"
+                  aria-label={t.notices.dismiss}
                   className="text-slate-400 hover:text-slate-600 dark:hover:text-slate-200 p-0.5 rounded"
                 >
                   <X className="w-3.5 h-3.5" aria-hidden="true" />
@@ -1082,7 +1255,12 @@ export default function App() {
           <HomeView
             currency={currency}
             currentPlan={plan}
+            subscriptionInfo={subscriptionInfo}
+            isRenewing={submittingPlan !== null}
             authUser={authUser}
+            runtimeConfig={runtimeConfig}
+            savedCalculations={authUser ? history : []}
+            totalSavedCount={authUser ? (totalSavedCount ?? history.length) : 0}
             onCurrencyChange={handleCurrencyChange}
             onLaunchCalculator={handleLaunchCalculator}
             onOpenPlans={() => handleSelectTab('plans')}
@@ -1097,10 +1275,29 @@ export default function App() {
             <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
               <div className="min-w-0">
                 <h1 className="text-xl font-bold tracking-tight text-slate-900 dark:text-white">
-                  Calculator
+                  {t.calculator.title}
                 </h1>
-                <p className="text-xs text-slate-600 dark:text-slate-400 tabular-nums mt-0.5">
-                  {getPlanStatusSummary(plan, used, currency)}
+                <p
+                  className={`text-xs tabular-nums mt-0.5 ${
+                    subscriptionInfo.isPaidExpired
+                      ? 'font-semibold text-amber-700 dark:text-amber-300'
+                      : 'text-slate-600 dark:text-slate-400'
+                  }`}
+                >
+                  {subscriptionInfo.isPaidExpired && subscriptionInfo.expiredPlan
+                    ? `${fmt(t.dashboard.expiredPlanBadge, {
+                        plan: t.plans[subscriptionInfo.expiredPlan].name,
+                      })} · ${
+                        subscriptionInfo.expiredPlan === 'business'
+                          ? t.dashboard.businessExpiredNotice
+                          : t.dashboard.proExpiredNotice
+                      }`
+                    : getPlanStatusSummary(
+                        plan,
+                        used,
+                        currency,
+                        getConfiguredPlanPriceLabel(plan, currency, runtimeConfig?.plans)
+                      )}
                 </p>
               </div>
               <div className="flex items-center gap-2.5 shrink-0">
@@ -1126,7 +1323,7 @@ export default function App() {
                     ) : (
                       <LineChart className="w-3.5 h-3.5" aria-hidden="true" />
                     )}
-                    <span>Graph</span>
+                    <span>{t.calculator.graph}</span>
                   </button>
                 )}
                 <ThemeToggle
@@ -1152,7 +1349,7 @@ export default function App() {
                     : 'text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800'
                 }`}
               >
-                Calculator &amp; Converter
+                {t.calculator.tabCalculator}
               </button>
               <button
                 type="button"
@@ -1166,7 +1363,7 @@ export default function App() {
                 }`}
               >
                 {plan === 'free' && <Lock className="w-3 h-3 opacity-75" aria-hidden="true" />}
-                <span>Financial (Pro)</span>
+                <span>{t.calculator.tabFinancial}</span>
               </button>
               <button
                 type="button"
@@ -1180,7 +1377,7 @@ export default function App() {
                 }`}
               >
                 {plan !== 'business' && <Lock className="w-3 h-3 opacity-75" aria-hidden="true" />}
-                <span>Business &amp; Smart Workspace</span>
+                <span>{t.calculator.tabBusiness}</span>
               </button>
             </div>
 
@@ -1188,6 +1385,7 @@ export default function App() {
               <LimitBanner
                 plan={plan}
                 currency={currency}
+                proPriceLabel={getConfiguredPlanPriceLabel('pro', currency, runtimeConfig?.plans)}
                 onOpenUpgrade={() => openUpgradeModal('limit_reached')}
               />
             )}
@@ -1278,8 +1476,17 @@ export default function App() {
                   <HistoryPanel
                     items={history}
                     historyLimit={PLANS[plan].historyLimit}
+                    totalSaved={totalSavedCount}
+                    historyLimitReached={
+                      PLANS[plan].historyLimit !== null &&
+                      (totalSavedCount ?? history.length) >=
+                        PLANS[plan].historyLimit
+                    }
+                    historySaveBlocked={historySaveBlocked}
+                    deletingId={deletingHistoryId}
                     canDownloadPdf={canUseScientific}
                     onRecall={handleRecallHistory}
+                    onDeleteItem={handleDeleteHistoryItem}
                     onDownloadItemPdf={(item) => {
                       if (!canUseScientific) {
                         openUpgradeModal('scientific_locked');
@@ -1300,6 +1507,7 @@ export default function App() {
                       });
                     }}
                     onClear={handleClearHistory}
+                    onUpgradeToPro={() => openUpgradeModal('history_limit_reached')}
                   />
                 </div>
               </div>
@@ -1359,6 +1567,7 @@ export default function App() {
         ) : activeTab === 'plans' ? (
           <PlansView
             currentPlan={plan}
+            subscriptionInfo={subscriptionInfo}
             currency={currency}
             detectedCountry={detectedCountry}
             authUser={authUser}
@@ -1382,15 +1591,18 @@ export default function App() {
             showAdBanner={canShowDashboardAds}
             showGateAdBanner={canShowCalculatorAds}
             currency={currency}
+            runtimeConfig={runtimeConfig}
             paystackConfigured={Boolean(runtimeConfig?.configured)}
             paystackMode={runtimeConfig?.mode ?? 'unconfigured'}
             isDark={isDark}
+            isRenewing={submittingPlan !== null}
             onToggleTheme={() => setIsDark((prev) => !prev)}
             onCurrencyChange={handleCurrencyChange}
             onOpenAuth={(mode) => openAuthModal(mode)}
             onLogout={handleLogout}
             onRefresh={loadDashboard}
             onOpenPlans={() => setActiveTab('plans')}
+            onRenewPlan={(planId) => startPaystackCheckout(planId)}
             onOpenFinancialSuite={() =>
               handleLaunchCalculator({ workspaceSection: 'financial' })
             }
@@ -1409,11 +1621,16 @@ export default function App() {
 
       <Footer
         currency={currency}
+        proPriceLabel={getConfiguredPlanPriceLabel('pro', currency, runtimeConfig?.plans)}
+        bizPriceLabel={getConfiguredPlanPriceLabel('business', currency, runtimeConfig?.plans)}
         isDark={isDark}
         onToggleTheme={() => setIsDark((prev) => !prev)}
         onSelectTab={handleSelectTab}
         onOpenPlans={() => handleSelectTab('plans')}
+        onOpenInfoPage={(pageId) => setInfoPage(pageId)}
       />
+
+      <InfoModal pageId={infoPage} onClose={() => setInfoPage(null)} />
 
       <UpgradeModal
         isOpen={modalOpen}
@@ -1431,7 +1648,14 @@ export default function App() {
           setModalOpen(false);
           openAuthModal(
             'login',
-            `Sign in or register to continue to ${PLANS[intendedPlan].name} (${PLANS[intendedPlan].prices[currency].label}/mo).`
+            fmt(t.notices.signInForPlan, {
+              plan: t.plans[intendedPlan].name,
+              price: getConfiguredPlanPriceLabel(
+                intendedPlan,
+                currency,
+                runtimeConfig?.plans
+              ),
+            })
           );
         }}
         onConfirmPlan={(selected) => startPaystackCheckout(selected)}

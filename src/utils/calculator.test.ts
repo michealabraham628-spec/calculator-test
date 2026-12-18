@@ -125,24 +125,25 @@ test('plan quotas, prices, history caps, and status summaries compute accurately
   assert.equal(capHistoryForPlan(sampleHistory, 'pro').length, 14);
   assert.equal(capHistoryForPlan(sampleHistory, 'business').length, 14);
 
-  assert.equal(getRemainingCalculations('free', 0), 5);
-  assert.equal(getRemainingCalculations('free', 5), 0);
+  assert.equal(getRemainingCalculations('free', 0), null);
+  assert.equal(getRemainingCalculations('free', 50), null);
   assert.equal(isPlanLimitReached('free', 4), false);
-  assert.equal(isPlanLimitReached('free', 5), true);
-  assert.equal(getRemainingCalculations('pro', 12), 88);
+  assert.equal(isPlanLimitReached('free', 50), false);
+  assert.equal(getRemainingCalculations('pro', 12), null);
+  assert.equal(isPlanLimitReached('pro', 150), false);
   assert.equal(getRemainingCalculations('business', 500), null);
   assert.equal(isPlanLimitReached('business', 500), false);
   assert.equal(
     getPlanStatusSummary('free', 2),
-    'Free · 3 of 5 calculations left'
+    'Free · Basic calculators · Max 10 saved history'
   );
   assert.equal(
     getPlanStatusSummary('pro', 0, 'USD'),
-    'Pro ($2/month) · 100 of 100 calculations left'
+    'Pro ($2/month) · Unlimited calculations & history'
   );
   assert.equal(
     getPlanStatusSummary('pro', 0, 'NGN'),
-    'Pro (₦2,000/month) · 100 of 100 calculations left'
+    'Pro (₦2,000/month) · Unlimited calculations & history'
   );
   assert.equal(
     getPlanStatusSummary('business', 42, 'USD'),

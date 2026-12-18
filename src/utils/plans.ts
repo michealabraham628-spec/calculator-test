@@ -1,6 +1,32 @@
 export type SupportedCurrency = 'NGN' | 'USD';
 export type PlanId = 'free' | 'pro' | 'business';
 export type PaidPlanId = 'pro' | 'business';
+export type SubscriptionState =
+  | 'free'
+  | 'pro_active'
+  | 'pro_expired'
+  | 'business_active'
+  | 'business_expired';
+
+export interface SubscriptionSnapshotLike {
+  planId: PlanId;
+  status: string;
+  currentPeriodEnd?: string | null;
+  nextPaymentDate?: string | null;
+  cancelledAt?: string | null;
+}
+
+export interface DisplaySubscriptionInfo {
+  planIdentity: PlanId;
+  effectivePlan: PlanId;
+  state: SubscriptionState;
+  isExpired: boolean;
+  isPaidExpired: boolean;
+  expiredPlan: PaidPlanId | null;
+  expiredAt: string | null;
+  hasPaidAccess: boolean;
+  status: string;
+}
 
 export interface PlanFeatureItem {
   label: string;
@@ -52,7 +78,7 @@ export const PLANS: Record<PlanId, PlanDefinition> = {
     },
     shortDescription:
       'Basic everyday calculators, max 10 saved history records, and standard explanations.',
-    limit: 5,
+    limit: null,
     historyLimit: FREE_HISTORY_LIMIT,
     summaryFeatures: () => [
       'Basic everyday calculators',
@@ -89,15 +115,15 @@ export const PLANS: Record<PlanId, PlanDefinition> = {
       USD: 'Ad-free calculations with unlimited history, advanced financial calculators, and PDF reports.',
     },
     shortDescription:
-      'Unlimited history, 6 advanced financial calculators, PDF reports & ad-free.',
-    limit: 100,
+      'Unlimited history, 7 advanced financial calculators, PDF reports & ad-free.',
+    limit: null,
     historyLimit: null,
     summaryFeatures: (_currency, priceLabel) => [
       'Everything in Free',
       'Unlimited saved calculation history',
-      '6 advanced financial calculators (Compound interest, Investment, Loan, Savings, Margin, Break-even)',
+      '7 advanced financial calculators (Compound interest, Investment, Loan, Savings, Profit margin, Markup, Break-even)',
       'Downloadable PDF calculation reports',
-      'Detailed formula explanations',
+      'Detailed calculation explanations',
       `Ad-free experience · ${priceLabel}/month`,
     ],
     featureItems: () => [
@@ -110,21 +136,22 @@ export const PLANS: Record<PlanId, PlanDefinition> = {
           'Investment return calculator',
           'Advanced loan calculator',
           'Savings goal calculator',
-          'Profit margin and markup calculators',
+          'Profit margin calculator',
+          'Markup calculator',
           'Break-even calculator',
         ],
       },
       { label: 'Scientific mode & live function graphing' },
       { label: 'Downloadable PDF calculation reports' },
-      { label: 'Detailed formula explanations' },
+      { label: 'Detailed calculation explanations' },
       { label: 'Ad-free experience' },
     ],
     features: (_currency, priceLabel) => [
       'Everything in Free',
       'Unlimited saved calculation history',
-      'Advanced financial calculators (Compound interest, Investment return, Advanced loan, Savings goal, Profit margin & markup, Break-even)',
+      'Advanced financial calculators (Compound interest, Investment return, Advanced loan, Savings goal, Profit margin, Markup, Break-even)',
       'Downloadable PDF calculation reports',
-      'Detailed formula explanations',
+      'Detailed calculation explanations',
       `Ad-free experience · Billed ${priceLabel} monthly`,
     ],
   },
@@ -195,6 +222,7 @@ export const STORAGE_KEYS = {
   theme: 'numera_theme_v1',
   currencyOverride: 'numera_currency_v1',
   guestHistory: 'numera_guest_history_v1',
+  language: 'numera_language_v1',
 } as const;
 
 export function capHistoryForPlan(
@@ -234,20 +262,147 @@ export function isPlanLimitReached(plan: PlanId, used: number): boolean {
   return remaining !== null && remaining <= 0;
 }
 
+export interface ConfiguredPlansPriceMap {
+  free: {
+    NGN: { formatted: string };
+    USD: { formatted: string };
+  };
+  pro: {
+    NGN: { formatted: string };
+    USD: { formatted: string };
+  };
+  business: {
+    NGN: { formatted: string };
+    USD: { formatted: string };
+  };
+}
+
+export function getConfiguredPlanPriceLabel(
+  planId: PlanId,
+  currency: SupportedCurrency,
+  plansConfig?: ConfiguredPlansPriceMap | null
+): string {
+  const configured = plansConfig?.[planId]?.[currency]?.formatted;
+  if (typeof configured === 'string' && configured.trim().length > 0) {
+    return configured.trim();
+  }
+  return PLANS[planId].prices[currency].label;
+}
+
+export function getDisplaySubscriptionInfo(
+  subscription: SubscriptionSnapshotLike | null | undefined,
+  effectivePlan: PlanId,
+  serverState?: SubscriptionState | null,
+  serverExpiredAt?: string | null
+): DisplaySubscriptionInfo {
+  const status = subscription?.status ?? (effectivePlan === 'free' ? 'free' : 'active');
+  const rawPlanId = subscription?.planId ?? effectivePlan;
+  const expiredAtFromRecord =
+    subscription?.currentPeriodEnd ||
+    subscription?.nextPaymentDate ||
+    subscription?.cancelledAt ||
+    null;
+
+  if (serverState) {
+    if (serverState === 'pro_expired' || serverState === 'business_expired') {
+      const expiredPlan: PaidPlanId = serverState === 'business_expired' ? 'business' : 'pro';
+      return {
+        planIdentity: expiredPlan,
+        effectivePlan: 'free',
+        state: serverState,
+        isExpired: true,
+        isPaidExpired: true,
+        expiredPlan,
+        expiredAt: serverExpiredAt ?? expiredAtFromRecord,
+        hasPaidAccess: false,
+        status: status === 'cancelled' ? 'cancelled' : 'expired',
+      };
+    }
+    if (serverState === 'pro_active' || serverState === 'business_active') {
+      const activePlan: PaidPlanId = serverState === 'business_active' ? 'business' : 'pro';
+      return {
+        planIdentity: activePlan,
+        effectivePlan: activePlan,
+        state: serverState,
+        isExpired: false,
+        isPaidExpired: false,
+        expiredPlan: null,
+        expiredAt: null,
+        hasPaidAccess: true,
+        status,
+      };
+    }
+    return {
+      planIdentity: 'free',
+      effectivePlan: 'free',
+      state: 'free',
+      isExpired: false,
+      isPaidExpired: false,
+      expiredPlan: null,
+      expiredAt: null,
+      hasPaidAccess: false,
+      status: 'free',
+    };
+  }
+
+  // Fallback derived strictly from server-returned subscription + effectivePlan
+  if (
+    (rawPlanId === 'pro' || rawPlanId === 'business') &&
+    (status === 'expired' || status === 'cancelled' || effectivePlan === 'free')
+  ) {
+    return {
+      planIdentity: rawPlanId,
+      effectivePlan: 'free',
+      state: rawPlanId === 'business' ? 'business_expired' : 'pro_expired',
+      isExpired: true,
+      isPaidExpired: true,
+      expiredPlan: rawPlanId,
+      expiredAt: serverExpiredAt ?? expiredAtFromRecord,
+      hasPaidAccess: false,
+      status: status === 'cancelled' ? 'cancelled' : 'expired',
+    };
+  }
+
+  if (effectivePlan === 'pro' || effectivePlan === 'business') {
+    return {
+      planIdentity: effectivePlan,
+      effectivePlan,
+      state: effectivePlan === 'business' ? 'business_active' : 'pro_active',
+      isExpired: false,
+      isPaidExpired: false,
+      expiredPlan: null,
+      expiredAt: null,
+      hasPaidAccess: true,
+      status,
+    };
+  }
+
+  return {
+    planIdentity: 'free',
+    effectivePlan: 'free',
+    state: 'free',
+    isExpired: false,
+    isPaidExpired: false,
+    expiredPlan: null,
+    expiredAt: null,
+    hasPaidAccess: false,
+    status: 'free',
+  };
+}
+
 export function getPlanStatusSummary(
   plan: PlanId,
-  used: number,
-  currency: SupportedCurrency = 'USD'
+  _used: number,
+  currency: SupportedCurrency = 'USD',
+  priceLabelOverride?: string
 ): string {
   if (plan === 'free') {
-    const remaining = getRemainingCalculations('free', used) ?? 0;
-    return `Free · ${remaining} of 5 calculations left`;
+    return 'Free · Basic calculators · Max 10 saved history';
   }
   if (plan === 'pro') {
-    const remaining = getRemainingCalculations('pro', used) ?? 0;
-    const label = PLANS.pro.prices[currency].label;
-    return `Pro (${label}/month) · ${remaining} of 100 calculations left`;
+    const label = priceLabelOverride ?? PLANS.pro.prices[currency].label;
+    return `Pro (${label}/month) · Unlimited calculations & history`;
   }
-  const label = PLANS.business.prices[currency].label;
+  const label = priceLabelOverride ?? PLANS.business.prices[currency].label;
   return `Business (${label}/month) · Unlimited calculations`;
 }

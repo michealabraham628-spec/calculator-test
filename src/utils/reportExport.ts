@@ -72,7 +72,7 @@ export function downloadCalculationPdfReport(params: {
   doc.setFontSize(9);
   doc.text(
     sanitizePdfText(
-      `Generated ${nowStr} | Plan: ${params.planName}${params.accountEmail ? ` | ${params.accountEmail}` : ''}`
+      `Date: ${nowStr} | Plan: ${params.planName}${params.accountEmail ? ` | ${params.accountEmail}` : ''}`
     ),
     15,
     21
@@ -87,41 +87,48 @@ export function downloadCalculationPdfReport(params: {
   y += 4;
   doc.setDrawColor(226, 232, 240);
   doc.setFillColor(248, 250, 252);
-  doc.roundedRect(15, y, 180, 24, 2, 2, 'FD');
+  doc.roundedRect(15, y, 180, 26, 2, 2, 'FD');
 
   doc.setFont('helvetica', 'normal');
   doc.setFontSize(9);
   doc.setTextColor(100, 116, 139);
-  doc.text('Expression', 20, y + 7);
+  doc.text("User's Entered Values / Expression", 20, y + 6.5);
   doc.setTextColor(15, 23, 42);
   doc.setFont('courier', 'normal');
   doc.setFontSize(11);
   doc.text(sanitizePdfText(params.expression).slice(0, 82), 20, y + 13);
 
   doc.setFont('helvetica', 'bold');
-  doc.setFontSize(13);
+  doc.setFontSize(12);
   doc.setTextColor(37, 99, 235);
-  doc.text(sanitizePdfText(`= ${params.result}`), 20, y + 20);
+  doc.text(sanitizePdfText(`Final Result: ${params.result}`), 20, y + 21.5);
 
-  y += 34;
+  y += 35;
   if (params.explanation) {
+    if (params.explanation.formulaNote) {
+      doc.setTextColor(15, 23, 42);
+      doc.setFont('helvetica', 'bold');
+      doc.setFontSize(11);
+      doc.text('Formula Used', 15, y);
+      y += 6;
+
+      doc.setFont('courier', 'normal');
+      doc.setFontSize(9.5);
+      doc.setTextColor(37, 99, 235);
+      y = writeWrappedLines(doc, params.explanation.formulaNote, 15, y, 180, 5);
+      y += 4;
+    }
+
     doc.setTextColor(15, 23, 42);
     doc.setFont('helvetica', 'bold');
     doc.setFontSize(11);
-    doc.text('Calculation Summary & Formula Breakdown', 15, y);
-    y += 7;
+    doc.text('Calculation Breakdown & Explanation', 15, y);
+    y += 6.5;
 
     doc.setFont('helvetica', 'normal');
     doc.setFontSize(10);
     doc.setTextColor(51, 65, 85);
     y = writeWrappedLines(doc, params.explanation.summary, 15, y, 180, 5.5);
-
-    if (params.explanation.formulaNote) {
-      y += 2;
-      doc.setFont('helvetica', 'italic');
-      doc.setFontSize(9.5);
-      y = writeWrappedLines(doc, params.explanation.formulaNote, 15, y, 180, 5);
-    }
 
     if (params.explanation.steps && params.explanation.steps.length > 0) {
       y += 4;
@@ -163,23 +170,63 @@ export function downloadToolPdfReport(params: {
   doc.setFontSize(9);
   doc.text(
     sanitizePdfText(
-      `Generated ${nowStr} | Plan: ${params.planName}${params.accountEmail ? ` | ${params.accountEmail}` : ''}`
+      `Date: ${nowStr} | Currency: ${result.currency} | Plan: ${params.planName}${params.accountEmail ? ` | ${params.accountEmail}` : ''}`
     ),
     15,
     21
   );
 
   let y = 38;
+  const primaryMetric = result.metrics[0];
+  if (primaryMetric) {
+    doc.setDrawColor(191, 219, 254);
+    doc.setFillColor(239, 246, 255);
+    doc.roundedRect(15, y, 180, 15, 2, 2, 'FD');
+    doc.setFont('helvetica', 'bold');
+    doc.setFontSize(9.5);
+    doc.setTextColor(71, 85, 105);
+    doc.text(sanitizePdfText(`Final Result (${primaryMetric.label})`), 19, y + 6);
+    doc.setFontSize(13);
+    doc.setTextColor(37, 99, 235);
+    doc.text(sanitizePdfText(primaryMetric.value), 191, y + 10, { align: 'right' });
+    y += 20;
+  }
+
   doc.setTextColor(51, 65, 85);
   doc.setFont('helvetica', 'normal');
   doc.setFontSize(10);
   y = writeWrappedLines(doc, result.summary, 15, y, 180, 5.5);
 
+  if (result.enteredValues && result.enteredValues.length > 0) {
+    y += 4;
+    doc.setTextColor(15, 23, 42);
+    doc.setFont('helvetica', 'bold');
+    doc.setFontSize(11);
+    doc.text("User's Entered Values", 15, y);
+    y += 6;
+
+    doc.setFont('helvetica', 'normal');
+    doc.setFontSize(9.5);
+    for (const inputRow of result.enteredValues) {
+      if (y > 272) {
+        doc.addPage();
+        y = 20;
+      }
+      doc.setTextColor(71, 85, 105);
+      doc.text(sanitizePdfText(inputRow.label), 16, y);
+      doc.setFont('helvetica', 'bold');
+      doc.setTextColor(15, 23, 42);
+      doc.text(sanitizePdfText(inputRow.value), 193, y, { align: 'right' });
+      doc.setFont('helvetica', 'normal');
+      y += 5.5;
+    }
+  }
+
   y += 4;
   doc.setTextColor(15, 23, 42);
   doc.setFont('helvetica', 'bold');
   doc.setFontSize(11);
-  doc.text('Key Results', 15, y);
+  doc.text('Final Result & Key Outputs', 15, y);
   y += 6;
 
   for (const metric of result.metrics) {
@@ -202,14 +249,34 @@ export function downloadToolPdfReport(params: {
     y += 12;
   }
 
-  if (result.breakdown.length > 0) {
-    y += 3;
-    doc.setTextColor(15, 23, 42);
-    doc.setFont('helvetica', 'bold');
-    doc.setFontSize(11);
-    doc.text('Breakdown', 15, y);
-    y += 6;
+  y += 3;
+  if (y > 258) {
+    doc.addPage();
+    y = 20;
+  }
+  doc.setTextColor(15, 23, 42);
+  doc.setFont('helvetica', 'bold');
+  doc.setFontSize(11);
+  doc.text('Formula Used', 15, y);
+  y += 6;
 
+  doc.setFont('courier', 'normal');
+  doc.setFontSize(9);
+  doc.setTextColor(37, 99, 235);
+  y = writeWrappedLines(doc, result.formula, 15, y, 180, 5);
+
+  y += 4;
+  if (y > 255) {
+    doc.addPage();
+    y = 20;
+  }
+  doc.setTextColor(15, 23, 42);
+  doc.setFont('helvetica', 'bold');
+  doc.setFontSize(11);
+  doc.text('Calculation Breakdown & Explanation', 15, y);
+  y += 6;
+
+  if (result.breakdown.length > 0) {
     doc.setFont('helvetica', 'normal');
     doc.setFontSize(9.5);
     for (const row of result.breakdown) {
@@ -226,22 +293,10 @@ export function downloadToolPdfReport(params: {
       doc.setFont('helvetica', 'bold');
       doc.text(sanitizePdfText(row.value), 193, y, { align: 'right' });
       doc.setFont('helvetica', 'normal');
-      y += 6;
+      y += 5.5;
     }
+    y += 2;
   }
-
-  y += 4;
-  doc.setTextColor(15, 23, 42);
-  doc.setFont('helvetica', 'bold');
-  doc.setFontSize(11);
-  doc.text('Formula & Explanation', 15, y);
-  y += 6;
-
-  doc.setFont('courier', 'normal');
-  doc.setFontSize(9);
-  doc.setTextColor(37, 99, 235);
-  y = writeWrappedLines(doc, result.formula, 15, y, 180, 5);
-  y += 2;
 
   doc.setFont('helvetica', 'normal');
   doc.setFontSize(9.5);
@@ -259,46 +314,71 @@ export function downloadBusinessWorkspacePdfReport(params: {
   analytics: WorkspaceAnalytics;
   currency: SupportedCurrency;
   accountEmail?: string | null;
+  projectName?: string;
 }): void {
   const { workspace, analytics, currency } = params;
-  const money = (n: number) => formatToolCurrency(n, currency);
+  const activeProject =
+    workspace.projects?.find((p) => p.id === workspace.activeProjectId) ?? workspace.projects?.[0];
+  const reportCurrency: SupportedCurrency =
+    activeProject?.currency === 'USD' || activeProject?.currency === 'NGN'
+      ? activeProject.currency
+      : currency;
+  const money = (n: number) => formatToolCurrency(n, reportCurrency);
   const doc = new jsPDF({ unit: 'mm', format: 'a4' });
   const nowStr = new Date().toLocaleString('en-US');
+  const projectLabel = params.projectName || activeProject?.name || workspace.businessName || 'Numera Business';
 
   doc.setFillColor(15, 23, 42);
-  doc.rect(0, 0, 210, 28, 'F');
+  doc.rect(0, 0, 210, 32, 'F');
   doc.setTextColor(255, 255, 255);
   doc.setFont('helvetica', 'bold');
-  doc.setFontSize(16);
+  doc.setFontSize(15);
   doc.text(
-    sanitizePdfText(`${workspace.businessName || 'Numera Business'} — Financial Report`),
+    sanitizePdfText(`${workspace.businessName || 'Numera Business'} — Business Financial Report`),
     15,
-    13
+    12
   );
   doc.setFont('helvetica', 'normal');
   doc.setFontSize(9);
   doc.text(
     sanitizePdfText(
-      `Generated ${nowStr} | Currency: ${currency}${params.accountEmail ? ` | ${params.accountEmail}` : ''}`
+      `Project: ${projectLabel} | Reporting Period: ${analytics.reportingPeriodLabel}`
     ),
     15,
-    21
+    19
+  );
+  doc.text(
+    sanitizePdfText(
+      `Date: ${nowStr} | Project Currency: ${reportCurrency} (${reportCurrency === 'NGN' ? 'NGN' : '$'}) | No auto FX conversion${params.accountEmail ? ` | ${params.accountEmail}` : ''}`
+    ),
+    15,
+    25
   );
 
-  let y = 38;
+  let y = 42;
   doc.setTextColor(15, 23, 42);
   doc.setFont('helvetica', 'bold');
   doc.setFontSize(12);
-  doc.text('1. Revenue, Expense & Profit Summary', 15, y);
+  doc.text(
+    sanitizePdfText(`1. Financial Summary (${analytics.reportingPeriodLabel})`),
+    15,
+    y
+  );
   y += 7;
 
   const summaryRows: Array<[string, string]> = [
-    ['Total Monthly Revenue', money(analytics.summary.totalMonthlyRevenue)],
-    ['Cost of Goods Sold (COGS)', money(analytics.summary.totalMonthlyCogs)],
-    ['Monthly Fixed & Allocated Overhead', money(analytics.summary.totalMonthlyOverhead)],
-    ['Total Monthly Expenses', money(analytics.summary.totalMonthlyExpenses)],
-    ['Gross Profit & Margin', `${money(analytics.summary.grossProfit)} (${formatToolPercent(analytics.summary.grossMarginPct)})`],
-    ['Net Profit After Tax', `${money(analytics.summary.netProfitAfterTax)} (${formatToolPercent(analytics.summary.netMarginPct)})`],
+    ['Selected Reporting Period Revenue', money(analytics.summary.periodRevenue)],
+    ['Selected Reporting Period Expenses', money(analytics.summary.periodExpenses)],
+    [
+      'Selected Period Gross Profit & Margin',
+      `${money(analytics.summary.periodGrossProfit)} (${formatToolPercent(analytics.summary.grossMarginPct)})`,
+    ],
+    [
+      'Selected Period Net Profit After Tax & Margin',
+      `${money(analytics.summary.periodNetProfitAfterTax)} (${formatToolPercent(analytics.summary.netMarginPct)})`,
+    ],
+    ['Monthly Revenue Baseline', money(analytics.summary.totalMonthlyRevenue)],
+    ['Monthly COGS + Overhead Baseline', money(analytics.summary.totalMonthlyExpenses)],
   ];
 
   doc.setFontSize(9.5);
@@ -321,7 +401,7 @@ export function downloadBusinessWorkspacePdfReport(params: {
   doc.setFontSize(8.5);
   doc.setTextColor(100, 116, 139);
   doc.text('Product', 16, y);
-  doc.text('Units', 88, y, { align: 'right' });
+  doc.text('Units/mo', 88, y, { align: 'right' });
   doc.text('Revenue', 120, y, { align: 'right' });
   doc.text('Margin %', 150, y, { align: 'right' });
   doc.text('Net Profit', 193, y, { align: 'right' });
@@ -344,6 +424,44 @@ export function downloadBusinessWorkspacePdfReport(params: {
     y += 6;
   }
 
+  if (analytics.priceOptionComparisons.length > 0) {
+    y += 5;
+    if (y > 235) {
+      doc.addPage();
+      y = 20;
+    }
+    doc.setFont('helvetica', 'bold');
+    doc.setFontSize(12);
+    doc.text('3. Price Option What-If Comparisons', 15, y);
+    y += 7;
+
+    doc.setFontSize(8.5);
+    doc.setTextColor(100, 116, 139);
+    doc.text('Option', 16, y);
+    doc.text('Unit Price', 72, y, { align: 'right' });
+    doc.text('Revenue', 110, y, { align: 'right' });
+    doc.text('Expenses', 148, y, { align: 'right' });
+    doc.text('Net Profit', 193, y, { align: 'right' });
+    y += 4;
+    doc.line(15, y, 195, y);
+    y += 5;
+
+    doc.setFont('helvetica', 'normal');
+    doc.setTextColor(15, 23, 42);
+    for (const opt of analytics.priceOptionComparisons) {
+      if (y > 272) {
+        doc.addPage();
+        y = 20;
+      }
+      doc.text(sanitizePdfText(opt.label).slice(0, 22), 16, y);
+      doc.text(sanitizePdfText(money(opt.sellingPrice)), 72, y, { align: 'right' });
+      doc.text(sanitizePdfText(money(opt.revenue)), 110, y, { align: 'right' });
+      doc.text(sanitizePdfText(money(opt.totalExpenses)), 148, y, { align: 'right' });
+      doc.text(sanitizePdfText(money(opt.netProfitAfterTax)), 193, y, { align: 'right' });
+      y += 6;
+    }
+  }
+
   y += 5;
   if (y > 235) {
     doc.addPage();
@@ -351,7 +469,7 @@ export function downloadBusinessWorkspacePdfReport(params: {
   }
   doc.setFont('helvetica', 'bold');
   doc.setFontSize(12);
-  doc.text('3. What-If Scenario Comparisons', 15, y);
+  doc.text('4. Portfolio What-If Scenario Comparisons', 15, y);
   y += 7;
 
   doc.setFontSize(8.5);
@@ -383,6 +501,72 @@ export function downloadBusinessWorkspacePdfReport(params: {
     y += 6;
   }
 
+  const savedCalcs = workspace.savedCalculations ?? [];
+  const mixedSavedCalcs = savedCalcs.filter((item) => item.currency !== reportCurrency);
+  if (savedCalcs.length > 0) {
+    y += 5;
+    if (y > 240) {
+      doc.addPage();
+      y = 20;
+    }
+    doc.setFont('helvetica', 'bold');
+    doc.setFontSize(12);
+    doc.text('5. Summary of Saved Project Calculations', 15, y);
+    y += 6;
+
+    if (mixedSavedCalcs.length > 0) {
+      doc.setFont('helvetica', 'italic');
+      doc.setFontSize(8.5);
+      doc.setTextColor(180, 83, 9);
+      y = writeWrappedLines(
+        doc,
+        `Note: ${mixedSavedCalcs.length} saved calculation(s) use a different currency than this project (${reportCurrency}). Values are listed separately in their original currency and are never summed together or auto-converted.`,
+        16,
+        y,
+        176,
+        4.2
+      );
+      y += 2;
+    }
+
+    doc.setFontSize(9);
+    for (const item of savedCalcs) {
+      if (y > 268) {
+        doc.addPage();
+        y = 20;
+      }
+      doc.setFont('helvetica', 'bold');
+      doc.setTextColor(15, 23, 42);
+      doc.text(sanitizePdfText(`[${item.currency}] ${item.name}`).slice(0, 56), 16, y);
+      doc.setTextColor(37, 99, 235);
+      doc.text(sanitizePdfText(`${item.primaryMetricLabel}: ${item.primaryMetricValue}`), 193, y, {
+        align: 'right',
+      });
+      y += 4.5;
+      doc.setFont('helvetica', 'normal');
+      doc.setTextColor(71, 85, 105);
+      y = writeWrappedLines(doc, item.summary, 16, y, 176, 4.5);
+      y += 1.5;
+    }
+  }
+
+  y += 4;
+  if (y > 274) {
+    doc.addPage();
+    y = 20;
+  }
+  doc.setFont('helvetica', 'italic');
+  doc.setFontSize(8);
+  doc.setTextColor(100, 116, 139);
+  writeWrappedLines(
+    doc,
+    'Compiled strictly from manually entered business figures and saved Numera calculations (no external bank connection).',
+    15,
+    y,
+    180,
+    4
+  );
+
   doc.save(`numera-business-report-${Date.now()}.pdf`);
 }
 
@@ -392,20 +576,29 @@ export function downloadBusinessWorkspaceCsv(params: {
   currency: SupportedCurrency;
 }): void {
   const { workspace, analytics, currency } = params;
+  const activeProject =
+    workspace.projects?.find((p) => p.id === workspace.activeProjectId) ?? workspace.projects?.[0];
+  const reportCurrency: SupportedCurrency =
+    activeProject?.currency === 'USD' || activeProject?.currency === 'NGN'
+      ? activeProject.currency
+      : currency;
   const lines: string[] = [];
   lines.push(
     [
       escapeCsvCell('Numera Business Report'),
       escapeCsvCell(workspace.businessName),
-      escapeCsvCell(`Currency: ${currency}`),
+      escapeCsvCell(`Project: ${activeProject?.name ?? workspace.businessName}`),
+      escapeCsvCell(`Period: ${analytics.reportingPeriodLabel}`),
+      escapeCsvCell(`Project Currency: ${reportCurrency} (No auto FX conversion)`),
     ].join(',')
   );
   lines.push('');
   lines.push(['Section', 'Metric', 'Value'].map(escapeCsvCell).join(','));
-  lines.push(['Summary', 'Total Monthly Revenue', analytics.summary.totalMonthlyRevenue.toFixed(2)].map(escapeCsvCell).join(','));
-  lines.push(['Summary', 'Total COGS', analytics.summary.totalMonthlyCogs.toFixed(2)].map(escapeCsvCell).join(','));
-  lines.push(['Summary', 'Total Overhead', analytics.summary.totalMonthlyOverhead.toFixed(2)].map(escapeCsvCell).join(','));
-  lines.push(['Summary', 'Net Profit After Tax', analytics.summary.netProfitAfterTax.toFixed(2)].map(escapeCsvCell).join(','));
+  lines.push(['Summary', `Period Revenue (${analytics.reportingPeriodLabel})`, analytics.summary.periodRevenue.toFixed(2)].map(escapeCsvCell).join(','));
+  lines.push(['Summary', `Period Expenses (${analytics.reportingPeriodLabel})`, analytics.summary.periodExpenses.toFixed(2)].map(escapeCsvCell).join(','));
+  lines.push(['Summary', 'Period Gross Profit', analytics.summary.periodGrossProfit.toFixed(2)].map(escapeCsvCell).join(','));
+  lines.push(['Summary', 'Period Net Profit After Tax', analytics.summary.periodNetProfitAfterTax.toFixed(2)].map(escapeCsvCell).join(','));
+  lines.push(['Summary', 'Gross Margin %', analytics.summary.grossMarginPct.toFixed(2)].map(escapeCsvCell).join(','));
   lines.push(['Summary', 'Net Margin %', analytics.summary.netMarginPct.toFixed(2)].map(escapeCsvCell).join(','));
   lines.push('');
   lines.push(['Product', 'Unit Cost', 'Selling Price', 'Monthly Units', 'Revenue', 'Gross Margin %', 'Markup %', 'Net Profit'].map(escapeCsvCell).join(','));
@@ -426,6 +619,25 @@ export function downloadBusinessWorkspaceCsv(params: {
     );
   }
   lines.push('');
+  lines.push(['Price Option', 'Selling Price', 'Unit Cost', 'Expected Units', 'Revenue', 'Expenses', 'Gross Profit', 'Net Profit After Tax', 'Net Margin %'].map(escapeCsvCell).join(','));
+  for (const opt of analytics.priceOptionComparisons) {
+    lines.push(
+      [
+        opt.label,
+        opt.sellingPrice.toFixed(2),
+        opt.unitCost.toFixed(2),
+        opt.expectedUnits,
+        opt.revenue.toFixed(2),
+        opt.totalExpenses.toFixed(2),
+        opt.grossProfit.toFixed(2),
+        opt.netProfitAfterTax.toFixed(2),
+        opt.netMarginPct.toFixed(2),
+      ]
+        .map(escapeCsvCell)
+        .join(',')
+    );
+  }
+  lines.push('');
   lines.push(['Scenario', 'Monthly Revenue', 'Monthly Expenses', 'Net Profit After Tax', 'Net Margin %', 'Profit Delta'].map(escapeCsvCell).join(','));
   for (const scen of analytics.scenarioComparisons) {
     lines.push(
@@ -440,6 +652,38 @@ export function downloadBusinessWorkspaceCsv(params: {
         .map(escapeCsvCell)
         .join(',')
     );
+  }
+  if (workspace.savedCalculations && workspace.savedCalculations.length > 0) {
+    const mixedSavedCalcs = workspace.savedCalculations.filter(
+      (item) => item.currency !== reportCurrency
+    );
+    lines.push('');
+    if (mixedSavedCalcs.length > 0) {
+      lines.push(
+        escapeCsvCell(
+          `Note: ${mixedSavedCalcs.length} saved calculation(s) use a different currency than project currency ${reportCurrency}. Listed separately without FX conversion or combining totals.`
+        )
+      );
+    }
+    lines.push(
+      ['Saved Calculation', 'Tool', 'Currency', 'Result Label', 'Result Value', 'Summary']
+        .map(escapeCsvCell)
+        .join(',')
+    );
+    for (const item of workspace.savedCalculations) {
+      lines.push(
+        [
+          item.name,
+          item.toolId,
+          item.currency,
+          item.primaryMetricLabel,
+          item.primaryMetricValue,
+          item.summary,
+        ]
+          .map(escapeCsvCell)
+          .join(',')
+      );
+    }
   }
 
   const blob = new Blob([lines.join('\n')], { type: 'text/csv;charset=utf-8;' });
