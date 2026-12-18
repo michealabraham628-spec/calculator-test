@@ -380,6 +380,9 @@ export interface TranslationDictionary {
     signInForVerify: string;
     newPasswordPrompt: string;
     resetSuccess: string;
+    themeSwitchedDark: string;
+    themeSwitchedLight: string;
+    languageSwitched: string;
   };
 }
 
@@ -900,6 +903,9 @@ export const TRANSLATIONS: Record<LanguageCode, TranslationDictionary> = {
       signInForVerify: 'Sign in to finish verifying your Paystack payment.',
       newPasswordPrompt: 'Enter a new password for your Numera account.',
       resetSuccess: 'Password updated successfully.',
+      themeSwitchedDark: 'Switched to Dark Mode',
+      themeSwitchedLight: 'Switched to Light Mode',
+      languageSwitched: 'Language switched to {language}',
     },
   },
 
@@ -1419,6 +1425,9 @@ export const TRANSLATIONS: Record<LanguageCode, TranslationDictionary> = {
       signInForVerify: 'Ingia ili kukamilisha uthibitishaji wa malipo yako ya Paystack.',
       newPasswordPrompt: 'Weka nenosiri jipya kwa akaunti yako ya Numera.',
       resetSuccess: 'Nenosiri limesasishwa.',
+      themeSwitchedDark: 'Umebadilisha kwenda Hali ya Giza',
+      themeSwitchedLight: 'Umebadilisha kwenda Hali ya Mwanga',
+      languageSwitched: 'Lugha imebadilishwa kuwa {language}',
     },
   },
 
@@ -1938,6 +1947,9 @@ export const TRANSLATIONS: Record<LanguageCode, TranslationDictionary> = {
       signInForVerify: 'Connectez-vous pour terminer la vérification Paystack.',
       newPasswordPrompt: 'Entrez un nouveau mot de passe pour votre compte Numera.',
       resetSuccess: 'Mot de passe mis à jour.',
+      themeSwitchedDark: 'Passé en mode sombre',
+      themeSwitchedLight: 'Passé en mode clair',
+      languageSwitched: 'Langue changée : {language}',
     },
   },
 
@@ -2457,6 +2469,9 @@ export const TRANSLATIONS: Record<LanguageCode, TranslationDictionary> = {
       signInForVerify: 'Inicia sesión para completar la verificación de Paystack.',
       newPasswordPrompt: 'Introduce una nueva contraseña para tu cuenta Numera.',
       resetSuccess: 'Contraseña actualizada.',
+      themeSwitchedDark: 'Cambiado al modo oscuro',
+      themeSwitchedLight: 'Cambiado al modo claro',
+      languageSwitched: 'Idioma cambiado a {language}',
     },
   },
 
@@ -2974,6 +2989,9 @@ export const TRANSLATIONS: Record<LanguageCode, TranslationDictionary> = {
       signInForVerify: 'سجّل الدخول لإكمال التحقق من دفع Paystack.',
       newPasswordPrompt: 'أدخل كلمة مرور جديدة لحساب Numera.',
       resetSuccess: 'تم تحديث كلمة المرور.',
+      themeSwitchedDark: 'تم التبديل إلى الوضع الداكن',
+      themeSwitchedLight: 'تم التبديل إلى الوضع الفاتح',
+      languageSwitched: 'تم تغيير اللغة إلى {language}',
     },
   },
 
@@ -3489,6 +3507,9 @@ export const TRANSLATIONS: Record<LanguageCode, TranslationDictionary> = {
       signInForVerify: 'Entre para concluir a verificação Paystack.',
       newPasswordPrompt: 'Introduza uma nova palavra-passe.',
       resetSuccess: 'Palavra-passe atualizada.',
+      themeSwitchedDark: 'Mudou para o modo escuro',
+      themeSwitchedLight: 'Mudou para o modo claro',
+      languageSwitched: 'Idioma alterado para {language}',
     },
   },
 
@@ -4005,6 +4026,9 @@ export const TRANSLATIONS: Record<LanguageCode, TranslationDictionary> = {
       signInForVerify: 'Anmelden, um die Paystack-Prüfung abzuschließen.',
       newPasswordPrompt: 'Geben Sie ein neues Passwort ein.',
       resetSuccess: 'Passwort aktualisiert.',
+      themeSwitchedDark: 'Zu dunklem Modus gewechselt',
+      themeSwitchedLight: 'Zu hellem Modus gewechselt',
+      languageSwitched: 'Sprache geändert: {language}',
     },
   },
 };

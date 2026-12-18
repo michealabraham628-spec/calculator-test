@@ -7,7 +7,7 @@ import {
   type AdsterraBannerUnit,
 } from '../utils/adsterra';
 
-export type AdPlacement = 'calculator' | 'dashboard';
+export type AdPlacement = 'home' | 'calculator' | 'dashboard';
 
 interface AdBannerProps {
   placement: AdPlacement;

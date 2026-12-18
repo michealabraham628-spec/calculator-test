@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { LineChart, Lock, X } from 'lucide-react';
+import { Globe, LineChart, Lock, Moon, Sun, X } from 'lucide-react';
 import { AdBanner } from './components/AdBanner';
 import { AuthModal, type AuthModalMode } from './components/AuthModal';
 import { BusinessSuitePanel } from './components/BusinessSuitePanel';
@@ -141,11 +141,19 @@ function formatHistoryTime(iso: string): string {
 }
 
 export default function App() {
-  const { t, fmt } = useI18n();
+  const { language, languageOption, t, fmt } = useI18n();
   const [activeTab, setActiveTab] = useState<ActiveTab>('home');
   const [infoPage, setInfoPage] = useState<InfoPageId | null>(null);
   const [launchPreset, setLaunchPreset] = useState<CalculatorLaunchPreset | null>(null);
   const [isDark, setIsDark] = useState<boolean>(readStoredTheme);
+  const [preferenceToast, setPreferenceToast] = useState<{
+    id: number;
+    icon: 'dark' | 'light' | 'language';
+    message: string;
+  } | null>(null);
+  const toastTimerRef = useRef<number | null>(null);
+  const toastSeqRef = useRef(0);
+  const previousLanguageRef = useRef<string | null>(null);
 
   // Authoritative server-backed plan, usage, and auth state (never read plan/used from localStorage)
   const [authUser, setAuthUser] = useState<AuthUser | null>(null);
@@ -236,6 +244,75 @@ export default function App() {
       // ignore storage write error
     }
   }, [isDark]);
+
+  const dismissPreferenceToast = useCallback(() => {
+    if (toastTimerRef.current !== null) {
+      window.clearTimeout(toastTimerRef.current);
+      toastTimerRef.current = null;
+    }
+    setPreferenceToast(null);
+  }, []);
+
+  const showPreferenceToast = useCallback(
+    (icon: 'dark' | 'light' | 'language', message: string) => {
+      if (toastTimerRef.current !== null) {
+        window.clearTimeout(toastTimerRef.current);
+      }
+      toastSeqRef.current += 1;
+      setPreferenceToast({
+        id: toastSeqRef.current,
+        icon,
+        message,
+      });
+      toastTimerRef.current = window.setTimeout(() => {
+        setPreferenceToast(null);
+        toastTimerRef.current = null;
+      }, 3500);
+    },
+    []
+  );
+
+  useEffect(() => {
+    return () => {
+      if (toastTimerRef.current !== null) {
+        window.clearTimeout(toastTimerRef.current);
+      }
+    };
+  }, []);
+
+  const handleSetTheme = useCallback(
+    (nextDark: boolean) => {
+      if (nextDark === isDark) return;
+      setIsDark(nextDark);
+      showPreferenceToast(
+        nextDark ? 'dark' : 'light',
+        nextDark ? t.notices.themeSwitchedDark : t.notices.themeSwitchedLight
+      );
+    },
+    [isDark, showPreferenceToast, t.notices.themeSwitchedDark, t.notices.themeSwitchedLight]
+  );
+
+  const handleToggleTheme = useCallback(() => {
+    handleSetTheme(!isDark);
+  }, [handleSetTheme, isDark]);
+
+  useEffect(() => {
+    if (previousLanguageRef.current === null) {
+      previousLanguageRef.current = language;
+      return;
+    }
+    if (previousLanguageRef.current !== language) {
+      previousLanguageRef.current = language;
+      const label =
+        languageOption.nativeName === languageOption.name
+          ? `${languageOption.name} (${languageOption.abbr})`
+          : `${languageOption.nativeName} (${languageOption.abbr})`;
+      showPreferenceToast(
+        'language',
+        fmt(t.notices.languageSwitched, { language: label })
+      );
+    }
+  }, [language, languageOption, fmt, t.notices.languageSwitched, showPreferenceToast]);
 
   useEffect(() => {
     if (authUser) return;
@@ -1182,7 +1259,7 @@ export default function App() {
         currency={currency}
         runtimeConfig={runtimeConfig}
         isDark={isDark}
-        onSetTheme={(dark) => setIsDark(dark)}
+        onSetTheme={handleSetTheme}
         onCurrencyChange={handleCurrencyChange}
         onOpenAuth={(mode, subtitle) => openAuthModal(mode ?? 'login', subtitle)}
         onSelectPaidPlan={(planId) => startPaystackCheckout(planId)}
@@ -1259,6 +1336,7 @@ export default function App() {
             isRenewing={submittingPlan !== null}
             authUser={authUser}
             runtimeConfig={runtimeConfig}
+            showAdBanner={canShowCalculatorAds}
             savedCalculations={authUser ? history : []}
             totalSavedCount={authUser ? (totalSavedCount ?? history.length) : 0}
             onCurrencyChange={handleCurrencyChange}
@@ -1328,7 +1406,7 @@ export default function App() {
                 )}
                 <ThemeToggle
                   isDark={isDark}
-                  onToggle={() => setIsDark((prev) => !prev)}
+                  onToggle={handleToggleTheme}
                 />
               </div>
             </div>
@@ -1581,7 +1659,7 @@ export default function App() {
             onManagePaystackBilling={handleManagePaystackBilling}
             isManagingBilling={isManagingBilling}
             isDark={isDark}
-            onToggleTheme={() => setIsDark((prev) => !prev)}
+            onToggleTheme={handleToggleTheme}
           />
         ) : (
           <DashboardView
@@ -1596,7 +1674,7 @@ export default function App() {
             paystackMode={runtimeConfig?.mode ?? 'unconfigured'}
             isDark={isDark}
             isRenewing={submittingPlan !== null}
-            onToggleTheme={() => setIsDark((prev) => !prev)}
+            onToggleTheme={handleToggleTheme}
             onCurrencyChange={handleCurrencyChange}
             onOpenAuth={(mode) => openAuthModal(mode)}
             onLogout={handleLogout}
@@ -1624,7 +1702,7 @@ export default function App() {
         proPriceLabel={getConfiguredPlanPriceLabel('pro', currency, runtimeConfig?.plans)}
         bizPriceLabel={getConfiguredPlanPriceLabel('business', currency, runtimeConfig?.plans)}
         isDark={isDark}
-        onToggleTheme={() => setIsDark((prev) => !prev)}
+        onToggleTheme={handleToggleTheme}
         onSelectTab={handleSelectTab}
         onOpenPlans={() => handleSelectTab('plans')}
         onOpenInfoPage={(pageId) => setInfoPage(pageId)}
@@ -1671,6 +1749,33 @@ export default function App() {
         }}
         onAuthenticated={handleAuthenticated}
       />
+
+      {preferenceToast && (
+        <div
+          key={preferenceToast.id}
+          role="status"
+          aria-live="polite"
+          data-testid="preference-toast"
+          className="fixed bottom-5 end-5 z-50 max-w-[calc(100vw-2rem)] flex items-center gap-2.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-white/95 dark:bg-slate-900/95 backdrop-blur-sm px-3.5 py-2.5 text-xs font-medium text-slate-900 dark:text-slate-100 shadow-lg shadow-slate-950/15 dark:shadow-black/40"
+        >
+          {preferenceToast.icon === 'dark' ? (
+            <Moon className="w-3.5 h-3.5 text-blue-500 dark:text-blue-400 shrink-0" aria-hidden="true" />
+          ) : preferenceToast.icon === 'light' ? (
+            <Sun className="w-3.5 h-3.5 text-amber-500 dark:text-amber-400 shrink-0" aria-hidden="true" />
+          ) : (
+            <Globe className="w-3.5 h-3.5 text-blue-600 dark:text-blue-400 shrink-0" aria-hidden="true" />
+          )}
+          <span className="truncate">{preferenceToast.message}</span>
+          <button
+            type="button"
+            onClick={dismissPreferenceToast}
+            aria-label={t.notices.dismiss}
+            className="ms-1 p-0.5 rounded text-slate-400 hover:text-slate-600 dark:hover:text-slate-200 transition-colors shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500"
+          >
+            <X className="w-3.5 h-3.5" aria-hidden="true" />
+          </button>
+        </div>
+      )}
     </div>
   );
 }

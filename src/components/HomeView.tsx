@@ -31,6 +31,7 @@ import type {
   FinancialToolId,
 } from '../utils/financialTools';
 import type { ConversionCategory } from '../utils/unitConverter';
+import { AdBanner } from './AdBanner';
 import { CurrencySwitcher } from './CurrencySwitcher';
 import { ExpiredSubscriptionBanner } from './ExpiredSubscriptionBanner';
 import heroVisual from '../assets/images/numera_hero_visual_1797630986941.jpg';
@@ -55,6 +56,7 @@ interface HomeViewProps {
   isRenewing?: boolean;
   authUser: AuthUser | null;
   runtimeConfig?: RuntimePublicConfig | null;
+  showAdBanner?: boolean;
   savedCalculations?: HistoryItem[];
   totalSavedCount?: number;
   onCurrencyChange: (currency: SupportedCurrency) => void;
@@ -192,6 +194,7 @@ export function HomeView({
   isRenewing = false,
   authUser,
   runtimeConfig,
+  showAdBanner = false,
   savedCalculations = [],
   totalSavedCount = 0,
   onCurrencyChange,
@@ -645,6 +648,12 @@ export function HomeView({
             </div>
           </div>
         </section>
+      )}
+
+      {showAdBanner && (
+        <div className="max-w-[1160px] mx-auto px-4 sm:px-8 pt-6">
+          <AdBanner placement="home" isEligible={showAdBanner} />
+        </div>
       )}
 
       {/* POPULAR CALCULATORS */}
